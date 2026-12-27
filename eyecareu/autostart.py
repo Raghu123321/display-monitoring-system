@@ -21,7 +21,7 @@ def _autostart_dir() -> Path:
 
 
 def _autostart_file() -> Path:
-    return _autostart_dir() / "eyecareu.desktop"
+    return _autostart_dir() / "syscare.desktop"
 
 
 def _launch_command() -> str:
@@ -43,9 +43,9 @@ def enable() -> None:
         "[Desktop Entry]\n"
         "Type=Application\n"
         f"Name={APP_NAME}\n"
-        "Comment=Monitor eye-care assistant (DDC/CI + software effects)\n"
+        "Comment=System monitor, PC uptime & eye-care companion\n"
         f"Exec={_launch_command()}\n"
-        "Icon=eyecareu\n"
+        "Icon=syscare\n"
         "Terminal=false\n"
         "Categories=Utility;Monitor;\n"
         "X-GNOME-Autostart-enabled=true\n",

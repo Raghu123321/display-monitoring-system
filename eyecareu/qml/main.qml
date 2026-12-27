@@ -10,10 +10,10 @@ import "popups"
 ApplicationWindow {
     id: window
 
-    width: 1080
-    height: 740
+    width: 1160
+    height: 760
     minimumWidth: 900
-    minimumHeight: 580
+    minimumHeight: 600
     visible: true
     title: appName
     color: Theme.bg
@@ -24,9 +24,31 @@ ApplicationWindow {
         value: core.darkTheme
     }
 
+    // -- ChatGPT-style collapsible + stretchable sidebar state -----------
+    property bool sidebarOpen: true
+    property int sidebarExpandedWidth: 224
+    readonly property int sidebarCollapsedWidth: 62
+    readonly property int sidebarMinWidth: 176
+    readonly property int sidebarMaxWidth: 340
+    property bool resizingSidebar: false
+
+    function toggleSidebar() {
+        window.sidebarOpen = !window.sidebarOpen
+    }
+
+    function navigateTo(index) {
+        core.closeDayDetail()
+        window.currentPage = index
+    }
+
+    Shortcut {
+        sequence: "Ctrl+B"
+        onActivated: window.toggleSidebar()
+    }
+
     property int currentPage: 0
     property var navModel: [
-        { label: "Home",      icon: "\u2302", source: "pages/HomePage.qml" },
+        { label: "Dashboard", icon: "\u25EB", source: "pages/DashboardPage.qml" },
         { label: "Eye care",  icon: "\u25C9", source: "pages/EffectsPage.qml" },
         { label: "Display",   icon: "\u25A3", source: "pages/DisplayPage.qml" },
         { label: "Timers",    icon: "\u25F7", source: "pages/TimersPage.qml" },
@@ -49,16 +71,80 @@ ApplicationWindow {
         }
         RowLayout {
             anchors.fill: parent
-            anchors.leftMargin: Theme.pad
+            anchors.leftMargin: 12
             anchors.rightMargin: Theme.pad
             spacing: 10
 
-            // Brand mark + emerald status dot.
+            // ChatGPT-style sidebar toggle button (◧).
             Rectangle {
-                width: 10
-                height: 10
-                radius: 5
-                color: core.selectedMonitor.online === true ? Theme.accent : Theme.warn
+                id: sidebarToggleBtn
+                width: 34
+                height: 34
+                radius: Theme.radiusSmall
+                color: toggleMouse.containsMouse ? Theme.surfaceAlt : "transparent"
+                border.width: toggleMouse.containsMouse ? 1 : 0
+                border.color: Theme.borderSubtle
+
+                Behavior on color { ColorAnimation { duration: 110 } }
+
+                Canvas {
+                    id: toggleIcon
+                    width: 18
+                    height: 18
+                    anchors.centerIn: parent
+                    property color stroke: toggleMouse.containsMouse ? Theme.text : Theme.textDim
+                    onStrokeChanged: requestPaint()
+                    Component.onCompleted: requestPaint()
+                    onPaint: {
+                        var ctx = getContext("2d")
+                        ctx.clearRect(0, 0, width, height)
+                        ctx.strokeStyle = stroke.toString()
+                        ctx.lineWidth = 1.6
+                        // Outer rounded panel frame
+                        ctx.beginPath()
+                        ctx.roundRect(1.5, 2.5, 15, 13, 2.8)
+                        ctx.stroke()
+                        // Vertical sidebar divider
+                        ctx.beginPath()
+                        ctx.moveTo(6.5, 2.5)
+                        ctx.lineTo(6.5, 15.5)
+                        ctx.stroke()
+                        // Highlighted left rail when open
+                        if (window.sidebarOpen) {
+                            ctx.fillStyle = Theme.accent.toString()
+                            ctx.fillRect(3.2, 4.4, 2.2, 9.2)
+                        }
+                    }
+                    Connections {
+                        target: window
+                        function onSidebarOpenChanged() { toggleIcon.requestPaint() }
+                    }
+                    Connections {
+                        target: Theme
+                        function onDarkChanged() { toggleIcon.requestPaint() }
+                    }
+                }
+
+                MouseArea {
+                    id: toggleMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: window.toggleSidebar()
+                }
+
+                ToolTip.visible: toggleMouse.containsMouse
+                ToolTip.delay: 450
+                ToolTip.text: (window.sidebarOpen ? "Collapse sidebar" : "Expand sidebar") + " (Ctrl+B)"
+            }
+
+            // SysCare geometric logo badge + wordmark.
+            Image {
+                source: "../assets/syscare-logo.svg"
+                width: 28
+                height: 28
+                sourceSize: Qt.size(56, 56)
+                smooth: true
             }
 
             Text {
@@ -115,11 +201,20 @@ ApplicationWindow {
         anchors.fill: parent
         spacing: 0
 
-        // -- navigation sidebar ------------------------------------------
+        // -- Collapsible + Stretchable Sidebar (ChatGPT-style) -----------
         Rectangle {
+            id: sidebar
             Layout.fillHeight: true
-            Layout.preferredWidth: 200
+            Layout.preferredWidth: window.sidebarOpen
+                                   ? window.sidebarExpandedWidth
+                                   : window.sidebarCollapsedWidth
             color: Theme.sidebar
+            clip: true
+
+            Behavior on Layout.preferredWidth {
+                enabled: !window.resizingSidebar
+                NumberAnimation { duration: 190; easing.type: Easing.OutCubic }
+            }
 
             Rectangle {
                 anchors.right: parent.right
@@ -130,11 +225,12 @@ ApplicationWindow {
 
             ColumnLayout {
                 anchors.fill: parent
-                anchors.margins: 10
+                anchors.margins: window.sidebarOpen ? 10 : 8
                 spacing: 4
 
                 Text {
-                    text: "CONTROL"
+                    visible: window.sidebarOpen
+                    text: "WORKSPACE"
                     color: Theme.textMuted
                     font.pixelSize: Theme.fontTiny - 1
                     font.bold: true
@@ -174,22 +270,24 @@ ApplicationWindow {
 
                         RowLayout {
                             anchors.fill: parent
-                            anchors.leftMargin: 14
-                            anchors.rightMargin: 10
-                            spacing: 10
+                            anchors.leftMargin: window.sidebarOpen ? 14 : 0
+                            anchors.rightMargin: window.sidebarOpen ? 10 : 0
+                            spacing: window.sidebarOpen ? 10 : 0
 
                             Text {
                                 text: navItem.modelData.icon
                                 color: navItem.selected ? Theme.accent : Theme.textMuted
-                                font.pixelSize: 15
-                                Layout.preferredWidth: 18
+                                font.pixelSize: 16
+                                Layout.preferredWidth: window.sidebarOpen ? 20 : parent.width
                                 horizontalAlignment: Text.AlignHCenter
                             }
                             Text {
+                                visible: window.sidebarOpen
                                 text: navItem.modelData.label
                                 color: navItem.selected ? Theme.accent : Theme.text
                                 font.pixelSize: Theme.fontBase
                                 font.bold: navItem.selected
+                                elide: Text.ElideRight
                                 Layout.fillWidth: true
                             }
                         }
@@ -199,55 +297,73 @@ ApplicationWindow {
                             anchors.fill: parent
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                core.closeDayDetail()
-                                window.currentPage = navItem.index
-                            }
+                            onClicked: window.navigateTo(navItem.index)
                         }
+
+                        ToolTip.visible: !window.sidebarOpen && navMouse.containsMouse
+                        ToolTip.delay: 250
+                        ToolTip.text: navItem.modelData.label
                     }
                 }
 
                 Item { Layout.fillHeight: true }
 
-                // Compact hotkey / tray tip card.
+                // Expanded footer status card.
                 Rectangle {
+                    visible: window.sidebarOpen
                     Layout.fillWidth: true
                     radius: Theme.radiusSmall
                     color: Theme.surface
                     border.width: 1
                     border.color: Theme.borderSubtle
                     implicitHeight: tipCol.implicitHeight + 16
+                    clip: true
 
                     ColumnLayout {
                         id: tipCol
                         anchors.fill: parent
                         anchors.margins: 8
                         spacing: 3
+                        RowLayout {
+                            spacing: 6
+                            Rectangle {
+                                width: 7
+                                height: 7
+                                radius: 4
+                                color: core.selectedMonitor.online === true ? Theme.accent : Theme.warn
+                            }
+                            Text {
+                                text: core.selectedMonitor.online === true ? "Monitor connected" : "Standby"
+                                color: Theme.text
+                                font.pixelSize: Theme.fontTiny
+                                font.bold: true
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
+                        }
                         Text {
-                            text: "TRAY & HOTKEYS"
-                            color: Theme.textMuted
+                            text: "Drag edge to resize  •  Ctrl+B toggle"
+                            color: Theme.textDim
                             font.pixelSize: Theme.fontTiny - 1
-                            font.bold: true
-                            font.letterSpacing: 0.6
-                        }
-                        Text {
-                            text: "Scroll tray icon: ±5% brightness"
-                            color: Theme.textDim
-                            font.pixelSize: Theme.fontTiny
-                            wrapMode: Text.WordWrap
-                            Layout.fillWidth: true
-                        }
-                        Text {
-                            text: "CLI: --mode coding|gaming|night"
-                            color: Theme.textDim
-                            font.pixelSize: Theme.fontTiny
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true
                         }
                     }
                 }
 
+                // Collapsed status dot.
+                Rectangle {
+                    visible: !window.sidebarOpen
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.bottomMargin: 6
+                    width: 10
+                    height: 10
+                    radius: 5
+                    color: core.selectedMonitor.online === true ? Theme.accent : Theme.warn
+                }
+
                 Text {
+                    visible: window.sidebarOpen && core.statusMessage.length > 0
                     Layout.fillWidth: true
                     Layout.leftMargin: 4
                     Layout.rightMargin: 4
@@ -256,7 +372,62 @@ ApplicationWindow {
                     color: Theme.warn
                     font.pixelSize: Theme.fontTiny
                     wrapMode: Text.WordWrap
-                    visible: core.statusMessage.length > 0
+                }
+            }
+
+            // Draggable right-edge resize/stretch handle.
+            Rectangle {
+                id: resizeHandle
+                width: 7
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                anchors.right: parent.right
+                color: "transparent"
+                z: 10
+
+                // Subtle highlight line when hovering or dragging.
+                Rectangle {
+                    width: 2
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    anchors.right: parent.right
+                    color: (handleMouse.containsMouse || window.resizingSidebar)
+                           ? Theme.accent
+                           : "transparent"
+                    opacity: window.resizingSidebar ? 0.9 : 0.55
+                    Behavior on color { ColorAnimation { duration: 120 } }
+                }
+
+                MouseArea {
+                    id: handleMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.SplitHCursor
+                    property real startGlobalX: 0
+                    property int startWidth: 0
+
+                    onPressed: function(mouse) {
+                        window.resizingSidebar = true
+                        startGlobalX = mapToGlobal(mouse.x, mouse.y).x
+                        startWidth = sidebar.width
+                    }
+                    onPositionChanged: function(mouse) {
+                        if (!window.resizingSidebar) return
+                        var curGlobalX = mapToGlobal(mouse.x, mouse.y).x
+                        var nextW = Math.round(startWidth + (curGlobalX - startGlobalX))
+                        if (nextW < 110) {
+                            window.sidebarOpen = false
+                        } else {
+                            window.sidebarOpen = true
+                            window.sidebarExpandedWidth = Math.max(
+                                window.sidebarMinWidth,
+                                Math.min(window.sidebarMaxWidth, nextW)
+                            )
+                        }
+                    }
+                    onReleased: window.resizingSidebar = false
+                    onCanceled: window.resizingSidebar = false
+                    onDoubleClicked: window.toggleSidebar()
                 }
             }
         }
@@ -290,7 +461,7 @@ ApplicationWindow {
     // -- break overlay ----------------------------------------------------
     BreakOverlay { }
 
-    // -- shared app detail popup (Report & Task Manager) ------------------
+    // -- shared app detail popup (Report, Day Detail & Task Manager) ------
     AppDetailPopup { }
 
     // -- software-effects overlay (Wayland / sessions without colour ramps)

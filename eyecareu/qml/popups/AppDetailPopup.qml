@@ -388,7 +388,7 @@ Item {
                              + (popup.detail.pids.length > 12 ? " …" : "")
                              + (popup.detail.disk_label !== "N/A"
                                 ? ("  •  Disk R: " + popup.detail.disk_read_label + " W: " + popup.detail.disk_write_label)
-                                : "  •  Start eyecareu-metrics.service for system-process Disk/Net")
+                                : "  •  Start syscare-metrics.service for system-process Disk/Net")
                              + (popup.detail.net_label !== "N/A"
                                 ? ("  •  Net ↓: " + popup.detail.net_rx_label + " ↑: " + popup.detail.net_tx_label)
                                 : "")

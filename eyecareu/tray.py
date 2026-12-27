@@ -8,29 +8,60 @@ image assets.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtCore import QEvent, QObject, QSignalBlocker, Qt
-from PySide6.QtGui import QAction, QActionGroup, QColor, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QAction, QActionGroup, QColor, QIcon, QLinearGradient, QPainter, QPen, QPixmap, QPolygonF
+from PySide6.QtCore import QPointF
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
+
+from .version import APP_NAME
 
 
 def make_icon(size: int = 64) -> QIcon:
-    """Draw a simple eye-care icon (an eye over a warm gradient circle)."""
+    """Load the SysCare PNG/SVG logo, falling back to a painted geometric badge."""
+    assets = Path(__file__).resolve().parent / "assets"
+    for candidate in (assets / "syscare-logo.png", assets / "syscare-logo.svg"):
+        if candidate.is_file():
+            icon = QIcon(str(candidate))
+            if not icon.isNull():
+                return icon
+
     pixmap = QPixmap(size, size)
     pixmap.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    painter.setBrush(QColor("#2f6f4f"))
-    painter.setPen(Qt.PenStyle.NoPen)
-    painter.drawEllipse(2, 2, size - 4, size - 4)
 
-    # Eye outline (white almond) and iris.
-    painter.setBrush(QColor("#ffffff"))
-    cx, cy = size / 2, size / 2
-    painter.drawEllipse(cx - size * 0.30, cy - size * 0.16,
-                        size * 0.60, size * 0.32)
-    painter.setBrush(QColor("#1d1d1f"))
-    painter.drawEllipse(cx - size * 0.11, cy - size * 0.11,
-                        size * 0.22, size * 0.22)
+    grad = QLinearGradient(0, 0, size, size)
+    grad.setColorAt(0.0, QColor("#161b22"))
+    grad.setColorAt(1.0, QColor("#0b1016"))
+    painter.setBrush(grad)
+    painter.setPen(QPen(QColor("#30363d"), max(1.5, size * 0.025)))
+    m = size * 0.05
+    painter.drawRoundedRect(m, m, size - m * 2, size - m * 2, size * 0.22, size * 0.22)
+
+    accent = QLinearGradient(size * 0.18, size * 0.22, size * 0.82, size * 0.78)
+    accent.setColorAt(0.0, QColor("#3fb950"))
+    accent.setColorAt(1.0, QColor("#58a6ff"))
+    pen = QPen(accent, max(2.5, size * 0.055))
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.setPen(pen)
+    painter.drawRoundedRect(size * 0.19, size * 0.23, size * 0.62, size * 0.42,
+                            size * 0.09, size * 0.09)
+    painter.drawLine(QPointF(size * 0.50, size * 0.65), QPointF(size * 0.50, size * 0.75))
+    painter.drawLine(QPointF(size * 0.36, size * 0.76), QPointF(size * 0.64, size * 0.76))
+    wave = QPolygonF([
+        QPointF(size * 0.27, size * 0.45),
+        QPointF(size * 0.36, size * 0.45),
+        QPointF(size * 0.42, size * 0.33),
+        QPointF(size * 0.49, size * 0.55),
+        QPointF(size * 0.56, size * 0.38),
+        QPointF(size * 0.62, size * 0.45),
+        QPointF(size * 0.73, size * 0.45),
+    ])
+    painter.drawPolyline(wave)
     painter.end()
     return QIcon(pixmap)
 
@@ -45,10 +76,10 @@ class EyeCareTray(QObject):
         self._window = None
 
         self.icon = QSystemTrayIcon(make_icon(), self)
-        self.icon.setToolTip("Eye-CareU")
+        self.icon.setToolTip(APP_NAME)
         menu = QMenu()
 
-        self.show_action = QAction("Show Eye-CareU", menu)
+        self.show_action = QAction(f"Show {APP_NAME}", menu)
         self.show_action.triggered.connect(self.show_window)
         menu.addAction(self.show_action)
 
@@ -161,7 +192,7 @@ class EyeCareTray(QObject):
         self._update_tooltip()
 
     def _update_tooltip(self) -> None:
-        parts = ["Eye-CareU"]
+        parts = [APP_NAME]
         mon = self._core.selectedMonitor
         if mon:
             if mon.get("name"):

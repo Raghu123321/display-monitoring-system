@@ -26,7 +26,7 @@ import threading
 import time
 from pathlib import Path
 
-DEFAULT_SOCKET_PATH = "/run/eyecareu-metrics.sock"
+DEFAULT_SOCKET_PATH = "/run/syscare-metrics.sock"
 
 _LOOPBACK_ADDRS = ("127.", "::1", "[::1]", "::ffff:127.")
 _SS_PID_RE = re.compile(r'pid=(\d+)')
@@ -439,7 +439,7 @@ def _serve(sock_path: str, group_name: str, net_backend: str) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Eye-CareU privileged metrics helper")
+    parser = argparse.ArgumentParser(description="SysCare privileged metrics helper")
     parser.add_argument("--socket", default=DEFAULT_SOCKET_PATH)
     parser.add_argument("--group", default="", help="Group allowed to read the socket")
     parser.add_argument("--backend", choices=("auto", "ebpf", "ss"), default="auto")

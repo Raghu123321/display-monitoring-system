@@ -23,12 +23,12 @@ from typing import Any
 
 def config_dir() -> Path:
     base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(Path.home(), ".config")
-    return Path(base) / "eyecareu"
+    return Path(base) / "syscare"
 
 
 def state_dir() -> Path:
     base = os.environ.get("XDG_STATE_HOME") or os.path.join(Path.home(), ".local", "state")
-    return Path(base) / "eyecareu"
+    return Path(base) / "syscare"
 
 
 def config_path() -> Path:

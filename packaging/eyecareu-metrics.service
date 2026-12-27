@@ -1,11 +1,11 @@
 [Unit]
-Description=Eye-CareU read-only privileged metrics helper (per-app Disk, Net, DRM fdinfo GPU)
+Description=SysCare read-only privileged metrics helper (per-app Disk, Net, DRM fdinfo GPU)
 After=network.target
 
 [Service]
 Type=simple
 # Adjust ExecStart and --group to match your virtualenv and desktop user group.
-ExecStart=/usr/bin/python3 -m eyecareu.daemon.metrics_helper --socket /run/eyecareu-metrics.sock --group hunterx --backend auto
+ExecStart=/usr/bin/python3 -m eyecareu.daemon.metrics_helper --socket /run/syscare-metrics.sock --group hunterx --backend auto
 AmbientCapabilities=CAP_DAC_READ_SEARCH CAP_NET_ADMIN
 CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_NET_ADMIN CAP_BPF CAP_PERFMON
 NoNewPrivileges=true

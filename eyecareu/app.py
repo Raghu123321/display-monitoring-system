@@ -16,7 +16,7 @@ from PySide6.QtWidgets import QApplication
 from .config import Config
 from .core import EyeCareCore
 from .ipc import parse_cli_command, run_offline_command, send_command, socket_path
-from .tray import EyeCareTray
+from .tray import EyeCareTray, make_icon
 from .version import APP_ID, APP_NAME, ORG_NAME, WINDOWS_SOURCE_VERSION, __version__
 
 
@@ -88,6 +88,7 @@ def build_application(argv: list[str] | None = None,
     app.setOrganizationName(ORG_NAME)
     app.setApplicationVersion(__version__)
     app.setDesktopFileName(APP_ID)
+    app.setWindowIcon(make_icon(128))
     app.setQuitOnLastWindowClosed(False)   # the tray keeps the app alive
 
     config = Config.load()
@@ -99,6 +100,8 @@ def build_application(argv: list[str] | None = None,
     engine.rootContext().setContextProperty("appVersion", __version__)
     engine.rootContext().setContextProperty("appName", APP_NAME)
     engine.rootContext().setContextProperty("sourceVersion", WINDOWS_SOURCE_VERSION)
+    engine.rootContext().setContextProperty("appLogoUrl", QUrl.fromLocalFile(
+        str(Path(__file__).resolve().parent / "assets" / "syscare-logo.svg")).toString())
 
     engine.load(QUrl.fromLocalFile(str(qml_dir() / "main.qml")))
 
