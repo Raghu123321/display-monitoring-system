@@ -98,10 +98,11 @@ Item {
                         }
 
                         Text {
-                            text: (popup.detail.is_open
-                                   ? ("Running " + (popup.detail.count || 1) + " process(es)  •  Started " + (popup.detail.started || "-"))
-                                   : ("Closed  •  Last seen " + (popup.detail.last_seen || "-")))
-                                  + "  •  First seen today " + (popup.detail.first_seen || "-")
+                            text: (popup.detail.day ? (popup.detail.day + "  •  ") : "")
+                                  + (popup.detail.is_open
+                                     ? ("Running " + (popup.detail.count || 1) + " process(es)  •  Started " + (popup.detail.started || "-"))
+                                     : ("Closed  •  Last seen " + (popup.detail.last_seen || "-")))
+                                  + "  •  First seen " + (popup.detail.first_seen || "-")
                             color: Theme.textDim
                             font.pixelSize: Theme.fontSmall
                             wrapMode: Text.WordWrap
@@ -257,10 +258,10 @@ Item {
                         RowLayout {
                             Layout.fillWidth: true
                             Text { text: "Internet"; color: Theme.text; font.pixelSize: Theme.fontSmall; font.bold: true; Layout.fillWidth: true }
-                            Text { text: "N/A"; color: Theme.textMuted; font.pixelSize: Theme.fontSmall; Layout.preferredWidth: 96; horizontalAlignment: Text.AlignRight }
-                            Text { text: "N/A"; color: Theme.textMuted; font.pixelSize: Theme.fontSmall; Layout.preferredWidth: 88; horizontalAlignment: Text.AlignRight }
-                            Text { text: "N/A"; color: Theme.textMuted; font.pixelSize: Theme.fontSmall; Layout.preferredWidth: 88; horizontalAlignment: Text.AlignRight }
-                            Text { text: "N/A"; color: Theme.textMuted; font.pixelSize: Theme.fontSmall; Layout.preferredWidth: 88; horizontalAlignment: Text.AlignRight }
+                            Text { text: popup.detail.is_open ? (popup.detail.net_label || "N/A") : "-"; color: Theme.warn; font.pixelSize: Theme.fontSmall; font.bold: true; Layout.preferredWidth: 96; horizontalAlignment: Text.AlignRight }
+                            Text { text: popup.detail.net_min_label || "N/A"; color: Theme.textDim; font.pixelSize: Theme.fontSmall; Layout.preferredWidth: 88; horizontalAlignment: Text.AlignRight }
+                            Text { text: popup.detail.net_avg_label || "N/A"; color: Theme.text; font.pixelSize: Theme.fontSmall; Layout.preferredWidth: 88; horizontalAlignment: Text.AlignRight }
+                            Text { text: popup.detail.net_max_label || "N/A"; color: Theme.warn; font.pixelSize: Theme.fontSmall; font.bold: true; Layout.preferredWidth: 88; horizontalAlignment: Text.AlignRight }
                         }
                     }
                 }
@@ -310,15 +311,91 @@ Item {
                     }
                 }
 
+                // -- Time across days --------------------------------------
+                Rectangle {
+                    visible: (popup.detail.day_history || []).length > 0
+                    Layout.fillWidth: true
+                    radius: Theme.radiusSmall
+                    color: Theme.dark ? "#0f141b" : Theme.surfaceAlt
+                    border.width: 1
+                    border.color: Theme.borderSubtle
+                    implicitHeight: daysCol.implicitHeight + 16
+
+                    ColumnLayout {
+                        id: daysCol
+                        anchors.fill: parent
+                        anchors.margins: 8
+                        spacing: 5
+
+                        Text {
+                            text: "TIME ACROSS DAYS"
+                            color: Theme.textMuted
+                            font.pixelSize: Theme.fontTiny - 1
+                            font.bold: true
+                        }
+
+                        Repeater {
+                            model: popup.detail.day_history || []
+                            delegate: RowLayout {
+                                required property var modelData
+                                Layout.fillWidth: true
+                                spacing: 8
+
+                                Text {
+                                    text: modelData.day
+                                    color: modelData.day === popup.detail.day ? Theme.accent : Theme.textDim
+                                    font.pixelSize: Theme.fontTiny
+                                    font.bold: modelData.day === popup.detail.day
+                                    Layout.preferredWidth: 82
+                                }
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    height: 7
+                                    radius: 3
+                                    clip: true
+                                    color: Theme.surfaceAlt
+                                    Rectangle {
+                                        height: parent.height
+                                        radius: 3
+                                        color: modelData.day === popup.detail.day ? Theme.accent : Theme.accentBlue
+                                        width: parent.width * Math.max(0.03, Number(modelData.bar_ratio || 0))
+                                    }
+                                }
+                                Text {
+                                    text: modelData.open_today_label || "0s"
+                                    color: Theme.text
+                                    font.pixelSize: Theme.fontTiny
+                                    font.bold: true
+                                    Layout.preferredWidth: 64
+                                    horizontalAlignment: Text.AlignRight
+                                }
+                                Text {
+                                    text: (modelData.sessions || 0) + " sess"
+                                    color: Theme.textMuted
+                                    font.pixelSize: Theme.fontTiny - 1
+                                    Layout.preferredWidth: 48
+                                    horizontalAlignment: Text.AlignRight
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // -- Footer note + actions ---------------------------------
                 Text {
                     text: popup.detail.is_open && (popup.detail.pids || []).length > 0
                           ? ("PIDs: " + popup.detail.pids.slice(0, 12).join(", ")
                              + (popup.detail.pids.length > 12 ? " …" : "")
-                             + (popup.detail.disk_label === "N/A"
-                                ? "  •  Disk R/W requires owner/root permissions"
-                                : ("  •  R: " + popup.detail.disk_read_label + "  W: " + popup.detail.disk_write_label)))
-                          : "Per-app GPU and Internet speed show N/A on Linux without root/driver helpers."
+                             + (popup.detail.disk_label !== "N/A"
+                                ? ("  •  Disk R: " + popup.detail.disk_read_label + " W: " + popup.detail.disk_write_label)
+                                : "  •  Start eyecareu-metrics.service for system-process Disk/Net")
+                             + (popup.detail.net_label !== "N/A"
+                                ? ("  •  Net ↓: " + popup.detail.net_rx_label + " ↑: " + popup.detail.net_tx_label)
+                                : "")
+                             + ((popup.detail.gpu_vram_mb || 0) > 0
+                                ? ("  •  VRAM: " + Math.round(popup.detail.gpu_vram_mb) + " MB")
+                                : ""))
+                          : "Per-app Network uses ss/eBPF; GPU uses DRM fdinfo (AMD/newer Intel) or nvidia-smi."
                     color: Theme.textMuted
                     font.pixelSize: Theme.fontTiny
                     wrapMode: Text.WordWrap

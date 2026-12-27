@@ -199,7 +199,10 @@ ApplicationWindow {
                             anchors.fill: parent
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: window.currentPage = navItem.index
+                            onClicked: {
+                                core.closeDayDetail()
+                                window.currentPage = navItem.index
+                            }
                         }
                     }
                 }
@@ -263,7 +266,9 @@ ApplicationWindow {
             id: pageLoader
             Layout.fillWidth: true
             Layout.fillHeight: true
-            source: window.navModel[window.currentPage].source
+            source: core.selectedDay.length > 0
+                    ? "pages/DayDetailPage.qml"
+                    : window.navModel[window.currentPage].source
         }
     }
 

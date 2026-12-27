@@ -14,6 +14,7 @@ Rectangle {
     radius: Theme.radius
     border.color: Theme.border
     border.width: 1
+    clip: true
     implicitHeight: column.implicitHeight + (root.compact ? 24 : Theme.pad * 2)
     implicitWidth: 320
 

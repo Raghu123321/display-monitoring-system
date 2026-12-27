@@ -155,24 +155,32 @@ Flickable {
                              : "Within your daily screen-time target")
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                Layout.preferredWidth: 1
+                Layout.preferredWidth: 0
+                Layout.minimumWidth: 0
 
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: Theme.pad
+                    spacing: Theme.gap
 
                     TimerRing {
                         progress: Math.min(1, core.goalPercent / 100)
                         centerText: core.goalPercent + "%"
                         caption: Theme.formatDuration(core.todayMinutes)
                         ringColor: page.goalColor
+                        Layout.preferredWidth: 132
+                        Layout.preferredHeight: 132
+                        Layout.alignment: Qt.AlignVCenter
                     }
 
                     ColumnLayout {
                         Layout.fillWidth: true
+                        Layout.preferredWidth: 0
+                        Layout.minimumWidth: 0
                         spacing: 6
 
                         Text {
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
                             text: core.todayMinutes >= core.dailyGoalMinutes
                                   ? "Goal reached"
                                   : Theme.formatDuration(core.dailyGoalMinutes - core.todayMinutes) + " left today"
@@ -181,6 +189,8 @@ Flickable {
                             font.bold: true
                         }
                         Text {
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
                             text: "Target: " + Theme.formatDuration(core.dailyGoalMinutes)
                                   + "  •  Sessions: " + core.todaySessions
                             color: Theme.textDim
@@ -190,6 +200,7 @@ Flickable {
                             Layout.fillWidth: true
                             height: 6
                             radius: 3
+                            clip: true
                             color: Theme.surfaceAlt
                             Rectangle {
                                 height: parent.height
@@ -200,8 +211,10 @@ Flickable {
                             }
                         }
                         Text {
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
                             text: core.reportEnabled
-                                  ? "Tracking PC uptime from system boot history"
+                                  ? "Tracking PC uptime from boot history"
                                   : "Recording paused in settings below"
                             color: core.reportEnabled ? Theme.accent : Theme.warn
                             font.pixelSize: Theme.fontTiny
@@ -216,7 +229,8 @@ Flickable {
                 subtitle: "Summary computed from local history"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                Layout.preferredWidth: 1
+                Layout.preferredWidth: 0
+                Layout.minimumWidth: 0
 
                 GridLayout {
                     columns: 2
@@ -332,7 +346,7 @@ Flickable {
                          + "  •  " + Theme.formatDuration(page.weekList[page.hoveredBar].minutes || 0)
                          + "  •  longest " + Theme.formatDuration(page.weekList[page.hoveredBar].stretch_minutes || 0)
                          + "  •  " + (page.weekList[page.hoveredBar].breaks || 0) + " breaks")
-                      : ("Hover a bar for details  •  dashed line = " + Theme.formatDuration(core.dailyGoalMinutes) + " goal")
+                      : ("Click any day to open its most-used apps page  •  dashed line = " + Theme.formatDuration(core.dailyGoalMinutes) + " goal")
             Layout.fillWidth: true
 
             Item {
@@ -452,8 +466,10 @@ Flickable {
                             MouseArea {
                                 anchors.fill: parent
                                 hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
                                 onEntered: page.hoveredBar = barCol.index
                                 onExited: if (page.hoveredBar === barCol.index) page.hoveredBar = -1
+                                onClicked: core.openDayDetail(barCol.modelData.day)
                             }
                         }
                     }
@@ -464,6 +480,7 @@ Flickable {
         // -- daily breakdown table ---------------------------------------
         Card {
             title: "Daily breakdown"
+            subtitle: "Click any day row to open that day's full app ranking & usage page"
             compact: true
             Layout.fillWidth: true
 
@@ -473,11 +490,12 @@ Flickable {
                 Layout.leftMargin: 10
                 Layout.rightMargin: 10
                 spacing: Theme.gap
-                Text { text: "DAY"; color: Theme.textMuted; font.pixelSize: Theme.fontTiny - 1; font.bold: true; Layout.preferredWidth: 110 }
+                Text { text: "DAY"; color: Theme.textMuted; font.pixelSize: Theme.fontTiny - 1; font.bold: true; Layout.preferredWidth: 104 }
                 Text { text: "GOAL"; color: Theme.textMuted; font.pixelSize: Theme.fontTiny - 1; font.bold: true; Layout.fillWidth: true }
-                Text { text: "TIME"; color: Theme.textMuted; font.pixelSize: Theme.fontTiny - 1; font.bold: true; Layout.preferredWidth: 74; horizontalAlignment: Text.AlignRight }
-                Text { text: "STRETCH"; color: Theme.textMuted; font.pixelSize: Theme.fontTiny - 1; font.bold: true; Layout.preferredWidth: 74; horizontalAlignment: Text.AlignRight }
-                Text { text: "BREAKS"; color: Theme.textMuted; font.pixelSize: Theme.fontTiny - 1; font.bold: true; Layout.preferredWidth: 58; horizontalAlignment: Text.AlignRight }
+                Text { text: "TOP APP"; color: Theme.textMuted; font.pixelSize: Theme.fontTiny - 1; font.bold: true; Layout.preferredWidth: 128; horizontalAlignment: Text.AlignLeft }
+                Text { text: "TIME"; color: Theme.textMuted; font.pixelSize: Theme.fontTiny - 1; font.bold: true; Layout.preferredWidth: 68; horizontalAlignment: Text.AlignRight }
+                Text { text: "BREAKS"; color: Theme.textMuted; font.pixelSize: Theme.fontTiny - 1; font.bold: true; Layout.preferredWidth: 50; horizontalAlignment: Text.AlignRight }
+                Text { text: ""; Layout.preferredWidth: 14 }
             }
 
             Repeater {
@@ -488,6 +506,7 @@ Flickable {
                     readonly property bool isToday: index === page.weekList.length - 1
                     readonly property int mins: modelData.minutes || 0
                     readonly property int pct: Math.round((mins * 100) / Math.max(1, core.dailyGoalMinutes))
+                    readonly property var topApp: (core.weekTopApps || ({}))[modelData.day] || null
 
                     Layout.fillWidth: true
                     radius: Theme.radiusSmall
@@ -505,7 +524,7 @@ Flickable {
                             color: isToday ? Theme.accent : Theme.text
                             font.pixelSize: Theme.fontSmall
                             font.bold: isToday
-                            Layout.preferredWidth: 110
+                            Layout.preferredWidth: 104
                         }
 
                         RowLayout {
@@ -515,6 +534,7 @@ Flickable {
                                 Layout.fillWidth: true
                                 height: 8
                                 radius: 4
+                                clip: true
                                 color: Theme.dark ? "#0f141b" : Theme.surfaceAlt
                                 Rectangle {
                                     height: parent.height
@@ -533,25 +553,35 @@ Flickable {
                         }
 
                         Text {
+                            text: topApp && topApp.name
+                                  ? (topApp.name + " (" + topApp.open_today_label + ")")
+                                  : "—"
+                            color: topApp && topApp.name ? Theme.accentBlue : Theme.textMuted
+                            font.pixelSize: Theme.fontSmall
+                            elide: Text.ElideRight
+                            Layout.preferredWidth: 128
+                        }
+
+                        Text {
                             text: Theme.formatDuration(mins)
                             color: Theme.text
                             font.pixelSize: Theme.fontSmall
                             font.bold: mins > 0
-                            Layout.preferredWidth: 74
-                            horizontalAlignment: Text.AlignRight
-                        }
-                        Text {
-                            text: Theme.formatDuration(modelData.stretch_minutes || 0)
-                            color: Theme.textDim
-                            font.pixelSize: Theme.fontSmall
-                            Layout.preferredWidth: 74
+                            Layout.preferredWidth: 68
                             horizontalAlignment: Text.AlignRight
                         }
                         Text {
                             text: String(modelData.breaks || 0)
                             color: Theme.textDim
                             font.pixelSize: Theme.fontSmall
-                            Layout.preferredWidth: 58
+                            Layout.preferredWidth: 50
+                            horizontalAlignment: Text.AlignRight
+                        }
+                        Text {
+                            text: "›"
+                            color: rowHover.containsMouse ? Theme.accent : Theme.textMuted
+                            font.pixelSize: 16
+                            Layout.preferredWidth: 14
                             horizontalAlignment: Text.AlignRight
                         }
                     }
@@ -560,7 +590,8 @@ Flickable {
                         id: rowHover
                         anchors.fill: parent
                         hoverEnabled: true
-                        acceptedButtons: Qt.NoButton
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: core.openDayDetail(modelData.day)
                     }
                 }
             }

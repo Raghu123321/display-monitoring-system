@@ -9,11 +9,13 @@ Rectangle {
     property string value: ""
     property string caption: ""
     property color accent: Theme.accent
+    property int valueFontSize: Theme.fontStat
 
     color: Theme.surface
     radius: Theme.radius
     border.color: Theme.border
     border.width: 1
+    clip: true
     implicitHeight: content.implicitHeight + 24
     implicitWidth: 140
 
@@ -48,8 +50,9 @@ Rectangle {
         Text {
             text: root.value
             color: root.accent
-            font.pixelSize: Theme.fontStat
+            font.pixelSize: root.valueFontSize
             font.bold: true
+            elide: Text.ElideRight
             Layout.fillWidth: true
         }
         Text {

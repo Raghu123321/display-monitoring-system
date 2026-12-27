@@ -100,40 +100,49 @@ Item {
             StatCard {
                 label: "CPU"
                 value: ((page.summary.cpu_percent || 0).toFixed(1)) + "%"
-                caption: (page.summary.cpu_cores || 1) + " cores  •  " + (page.summary.process_count || 0) + " procs"
+                valueFontSize: 20
+                caption: (page.summary.cpu_temp_c >= 0 ? (Math.round(page.summary.cpu_temp_c) + "°C  •  ") : "")
+                         + (page.summary.process_count || 0) + " procs"
                 accent: (page.summary.cpu_percent || 0) >= 80 ? Theme.danger : Theme.accentBlue
                 Layout.fillWidth: true
+                Layout.preferredWidth: 0
             }
             StatCard {
                 label: "MEMORY"
                 value: ((page.summary.ram_percent || 0).toFixed(0)) + "%"
+                valueFontSize: 20
                 caption: page.formatRamGb(page.summary.ram_used_mb) + " / " + page.formatRamGb(page.summary.ram_total_mb)
                 accent: (page.summary.ram_percent || 0) >= 85 ? Theme.danger : Theme.accentViolet
                 Layout.fillWidth: true
+                Layout.preferredWidth: 0
             }
             StatCard {
                 label: "DISK"
                 value: page.summary.disk_read_label || "0 B/s"
+                valueFontSize: 20
                 caption: "R: " + (page.summary.disk_read_label || "0 B/s") + "  W: " + (page.summary.disk_write_label || "0 B/s")
                 accent: Theme.accent
                 Layout.fillWidth: true
+                Layout.preferredWidth: 0
             }
             StatCard {
                 label: "INTERNET"
                 value: "↓ " + (page.summary.net_rx_label || "0 B/s")
+                valueFontSize: 20
                 caption: "↑ " + (page.summary.net_tx_label || "0 B/s")
                          + ((page.summary.net_ifaces || []).length > 0 ? ("  •  " + page.summary.net_ifaces[0]) : "")
                 accent: Theme.warn
                 Layout.fillWidth: true
+                Layout.preferredWidth: 0
             }
             StatCard {
                 label: "GPU"
-                value: (page.summary.gpu_percent !== undefined && page.summary.gpu_percent >= 0)
-                       ? (Math.round(page.summary.gpu_percent) + "%")
-                       : "N/A"
-                caption: page.summary.gpu_label || "No sensor"
+                value: page.summary.gpu_value || "N/A"
+                valueFontSize: 20
+                caption: page.summary.gpu_short_caption || page.summary.gpu_label || "No sensor"
                 accent: Theme.accentCoral
                 Layout.fillWidth: true
+                Layout.preferredWidth: 0
             }
         }
 
@@ -155,11 +164,25 @@ Item {
 
             Item { Layout.fillWidth: true }
 
+            Chip {
+                text: page.summary.helper_connected
+                      ? ("Helper: " + (page.summary.net_backend || "on").toUpperCase())
+                      : ("Direct: /proc + " + (page.summary.net_backend || "ss"))
+                tint: page.summary.helper_connected ? Theme.accentSoft : Theme.surfaceAlt
+                textColor: page.summary.helper_connected ? Theme.accent : Theme.textDim
+                borderColor: page.summary.helper_connected ? Theme.accent : Theme.borderSubtle
+            }
+
             Text {
-                text: "Uptime: " + (page.summary.system_uptime_label || "-") + "  •  2s live refresh"
+                text: "Uptime: " + (page.summary.system_uptime_label || "-")
                 color: Theme.textDim
                 font.pixelSize: Theme.fontSmall
             }
+
+            ActionButton { text: "250ms"; active: core.taskManagerIntervalMs === 250; horizontalPadding: 8; verticalPadding: 4; onClicked: core.taskManagerIntervalMs = 250 }
+            ActionButton { text: "500ms"; active: core.taskManagerIntervalMs === 500; horizontalPadding: 8; verticalPadding: 4; onClicked: core.taskManagerIntervalMs = 500 }
+            ActionButton { text: "1s"; active: core.taskManagerIntervalMs === 1000; horizontalPadding: 8; verticalPadding: 4; onClicked: core.taskManagerIntervalMs = 1000 }
+            ActionButton { text: "2s"; active: core.taskManagerIntervalMs === 2000; horizontalPadding: 8; verticalPadding: 4; onClicked: core.taskManagerIntervalMs = 2000 }
 
             ActionButton {
                 text: "Refresh"
@@ -305,12 +328,13 @@ Item {
                             MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: page.toggleSort("gpu_percent") }
                         }
                         Text {
-                            text: "NET"
-                            color: Theme.textMuted
+                            text: "NET" + page.sortIndicator("net_bps")
+                            color: page.sortKey === "net_bps" ? Theme.accent : Theme.textMuted
                             font.pixelSize: Theme.fontTiny - 1
                             font.bold: true
-                            Layout.preferredWidth: 50
+                            Layout.preferredWidth: 74
                             horizontalAlignment: Text.AlignRight
+                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: page.toggleSort("net_bps") }
                         }
                         Text {
                             text: "FOR" + page.sortIndicator("uptime_seconds")
@@ -437,10 +461,13 @@ Item {
                             }
 
                             Text {
-                                text: "N/A"
-                                color: Theme.textMuted
+                                text: rowItem.modelData.net_label || "N/A"
+                                color: (rowItem.modelData.net_bps || 0) > 0
+                                       ? Theme.warn
+                                       : (rowItem.modelData.net_label === "N/A" ? Theme.textMuted : Theme.textDim)
                                 font.pixelSize: Theme.fontSmall
-                                Layout.preferredWidth: 50
+                                font.bold: (rowItem.modelData.net_bps || 0) >= 1024
+                                Layout.preferredWidth: 74
                                 horizontalAlignment: Text.AlignRight
                             }
 
@@ -581,7 +608,13 @@ Item {
 
                     RowLayout {
                         Layout.fillWidth: true
-                        Text { text: "Cores: " + (page.summary.cpu_cores || 1); color: Theme.textDim; font.pixelSize: Theme.fontSmall; Layout.fillWidth: true }
+                        Text {
+                            text: "Cores: " + (page.summary.cpu_cores || 1)
+                                  + (page.summary.cpu_temp_c >= 0 ? ("  •  Temp: " + page.summary.cpu_temp_c.toFixed(0) + "°C") : "")
+                            color: Theme.textDim
+                            font.pixelSize: Theme.fontSmall
+                            Layout.fillWidth: true
+                        }
                         Text { text: "Load: " + (page.summary.load_avg || "-"); color: Theme.textDim; font.pixelSize: Theme.fontSmall }
                     }
                 }
@@ -652,28 +685,46 @@ Item {
                     }
                 }
 
-                // GPU cards (one per detected GPU).
+                // GPU cards (one per detected GPU, active display GPU first).
                 Repeater {
                     model: page.summary.gpus || []
                     delegate: Card {
+                        required property int index
                         required property var modelData
                         title: modelData.name + "  —  " + (modelData.percent_label || "N/A")
-                        subtitle: modelData.estimated
-                                  ? "Clock-frequency estimate (i915 max " + modelData.max_freq_mhz + " MHz)"
-                                  : (modelData.driver === "nouveau"
-                                     ? "Open-source nouveau driver does not expose live GPU load without root debugfs"
-                                     : (modelData.vram_total_mb > 0
-                                        ? ("VRAM: " + Math.round(modelData.vram_used_mb) + " / " + Math.round(modelData.vram_total_mb) + " MB"
-                                           + (modelData.temp_c > 0 ? ("  •  " + Math.round(modelData.temp_c) + "°C") : ""))
-                                        : modelData.card))
+                        subtitle: (modelData.active ? ("Active display: " + (modelData.connected_ports || []).join(", ")) : "No display connected")
+                                  + (modelData.temp_c >= 0 ? ("  •  " + modelData.temp_c.toFixed(0) + "°C") : "")
+                                  + (modelData.fan_pct >= 0 ? ("  •  Fan " + modelData.fan_pct + "%") : "")
+                                  + (modelData.voltage_mv >= 0 ? ("  •  Core " + modelData.voltage_mv + " mV") : "")
                         Layout.fillWidth: true
+                        Layout.preferredWidth: 0
 
                         Sparkline {
                             Layout.fillWidth: true
                             implicitHeight: 92
-                            values: modelData.percent >= 0 ? (page.summary.gpu_history || []) : []
-                            maxValue: 100
+                            values: (modelData.percent >= 0 || modelData.temp_c >= 0) && index === 0
+                                    ? (page.summary.gpu_history || [])
+                                    : []
+                            maxValue: modelData.percent >= 0 ? 100 : 95
                             strokeColor: Theme.accentCoral
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                            text: modelData.driver === "nouveau"
+                                  ? (modelData.pstate
+                                     ? ("PState: " + modelData.pstate)
+                                     : ("Live hwmon sensor graph (°C, 0–95°C). GeForce GT 610 on nouveau does not expose GPU % counters."
+                                        + (modelData.voltage_min_mv > 0 ? ("  Range: " + modelData.voltage_min_mv + "–" + modelData.voltage_max_mv + " mV") : "")))
+                                  : (modelData.estimated
+                                     ? ("Clock estimate (" + (modelData.freq_mhz || 0) + " / " + (modelData.max_freq_mhz || 0) + " MHz)"
+                                        + (!modelData.active ? " — sleeping because no monitor is plugged into this GPU" : ""))
+                                     : (modelData.vram_total_mb > 0
+                                        ? ("VRAM: " + Math.round(modelData.vram_used_mb) + " / " + Math.round(modelData.vram_total_mb) + " MB")
+                                        : modelData.card))
+                            color: Theme.textMuted
+                            font.pixelSize: Theme.fontTiny
                         }
                     }
                 }

@@ -51,6 +51,11 @@ class AppDailyRecord:
     gpu_sum: float = 0.0
     gpu_samples: int = 0
 
+    net_min: float = -1.0
+    net_max: float = -1.0
+    net_sum: float = 0.0
+    net_samples: int = 0
+
     last_cpu: float = 0.0
     last_ram_mb: float = 0.0
     last_mem_percent: float = 0.0
@@ -58,6 +63,10 @@ class AppDailyRecord:
     last_disk_read_bps: float = -1.0
     last_disk_write_bps: float = -1.0
     last_gpu_percent: float = -1.0
+    last_gpu_vram_mb: float = 0.0
+    last_net_bps: float = -1.0
+    last_net_rx_bps: float = -1.0
+    last_net_tx_bps: float = -1.0
     last_started: str = ""
     last_uptime_seconds: int = 0
     last_count: int = 0
@@ -128,6 +137,10 @@ class AppUsageTracker:
                     gpu_max=float(vals.get("gpu_max", -1.0)),
                     gpu_sum=float(vals.get("gpu_sum", 0.0)),
                     gpu_samples=int(vals.get("gpu_samples", 0)),
+                    net_min=float(vals.get("net_min", -1.0)),
+                    net_max=float(vals.get("net_max", -1.0)),
+                    net_sum=float(vals.get("net_sum", 0.0)),
+                    net_samples=int(vals.get("net_samples", 0)),
                     last_cpu=float(vals.get("last_cpu", 0.0)),
                     last_ram_mb=float(vals.get("last_ram_mb", 0.0)),
                     last_mem_percent=float(vals.get("last_mem_percent", 0.0)),
@@ -135,6 +148,10 @@ class AppUsageTracker:
                     last_disk_read_bps=float(vals.get("last_disk_read_bps", -1.0)),
                     last_disk_write_bps=float(vals.get("last_disk_write_bps", -1.0)),
                     last_gpu_percent=float(vals.get("last_gpu_percent", -1.0)),
+                    last_gpu_vram_mb=float(vals.get("last_gpu_vram_mb", 0.0)),
+                    last_net_bps=float(vals.get("last_net_bps", -1.0)),
+                    last_net_rx_bps=float(vals.get("last_net_rx_bps", -1.0)),
+                    last_net_tx_bps=float(vals.get("last_net_tx_bps", -1.0)),
                     last_started=str(vals.get("last_started", "")),
                     last_uptime_seconds=int(vals.get("last_uptime_seconds", 0)),
                     last_count=int(vals.get("last_count", 0)),
@@ -232,6 +249,10 @@ class AppUsageTracker:
             disk_r = float(app.get("disk_read_bps", -1.0))
             disk_w = float(app.get("disk_write_bps", -1.0))
             gpu = float(app.get("gpu_percent", -1.0))
+            gpu_vram = float(app.get("gpu_vram_mb", 0.0))
+            net_bps = float(app.get("net_bps", -1.0))
+            net_rx = float(app.get("net_rx_bps", -1.0))
+            net_tx = float(app.get("net_tx_bps", -1.0))
 
             rec.last_cpu = cpu
             rec.last_ram_mb = ram
@@ -240,6 +261,10 @@ class AppUsageTracker:
             rec.last_disk_read_bps = disk_r
             rec.last_disk_write_bps = disk_w
             rec.last_gpu_percent = gpu
+            rec.last_gpu_vram_mb = gpu_vram
+            rec.last_net_bps = net_bps
+            rec.last_net_rx_bps = net_rx
+            rec.last_net_tx_bps = net_tx
             rec.last_started = str(app.get("started", ""))
             rec.last_uptime_seconds = int(app.get("uptime_seconds", 0))
             rec.last_count = int(app.get("count", 1))
@@ -266,6 +291,12 @@ class AppUsageTracker:
                     rec.gpu_min = gpu if rec.gpu_min < 0 else min(rec.gpu_min, gpu)
                     rec.gpu_max = gpu if rec.gpu_max < 0 else max(rec.gpu_max, gpu)
 
+                if net_bps >= 0:
+                    rec.net_samples += 1
+                    rec.net_sum += net_bps
+                    rec.net_min = net_bps if rec.net_min < 0 else min(rec.net_min, net_bps)
+                    rec.net_max = net_bps if rec.net_max < 0 else max(rec.net_max, net_bps)
+
                 self._history_cpu.setdefault(name, deque(maxlen=_DETAIL_HISTORY_LEN)).append(round(cpu, 1))
                 self._history_ram.setdefault(name, deque(maxlen=_DETAIL_HISTORY_LEN)).append(round(ram, 1))
                 self._history_disk.setdefault(name, deque(maxlen=_DETAIL_HISTORY_LEN)).append(
@@ -285,6 +316,10 @@ class AppUsageTracker:
                 rec.last_disk_read_bps = -1.0
                 rec.last_disk_write_bps = -1.0
                 rec.last_gpu_percent = -1.0
+                rec.last_gpu_vram_mb = 0.0
+                rec.last_net_bps = -1.0
+                rec.last_net_rx_bps = -1.0
+                rec.last_net_tx_bps = -1.0
                 rec.last_count = 0
                 self._dirty = True
 
@@ -293,16 +328,19 @@ class AppUsageTracker:
     def pids_for(self, name: str) -> list[int]:
         return list(self._live_pids.get(name, []))
 
-    def _to_row(self, rec: AppDailyRecord) -> dict:
+    def _to_row(self, rec: AppDailyRecord, day: str = "") -> dict:
         cpu_avg = (rec.cpu_sum / rec.samples) if rec.samples > 0 else 0.0
         ram_avg = (rec.ram_sum / rec.samples) if rec.samples > 0 else 0.0
         disk_avg = (rec.disk_sum / rec.disk_samples) if rec.disk_samples > 0 else -1.0
         gpu_avg = (rec.gpu_sum / rec.gpu_samples) if rec.gpu_samples > 0 else -1.0
-        is_open = rec.status == "Open"
+        net_avg = (rec.net_sum / rec.net_samples) if rec.net_samples > 0 else -1.0
+        is_today = (not day) or (day == self._today_key())
+        is_open = is_today and (rec.status == "Open")
         return {
             "name": rec.name,
+            "day": day or self._today_key(),
             "category": rec.category,
-            "status": rec.status,
+            "status": "Open" if is_open else "Closed",
             "is_open": is_open,
             "first_seen": rec.first_seen or "-",
             "last_seen": rec.last_seen or "-",
@@ -325,8 +363,12 @@ class AppUsageTracker:
             "disk_read_label": format_rate(rec.last_disk_read_bps) if (is_open and rec.last_disk_read_bps >= 0) else "N/A",
             "disk_write_label": format_rate(rec.last_disk_write_bps) if (is_open and rec.last_disk_write_bps >= 0) else "N/A",
             "gpu_percent": round(rec.last_gpu_percent, 1) if (is_open and rec.last_gpu_percent >= 0) else -1.0,
+            "gpu_vram_mb": round(rec.last_gpu_vram_mb, 1) if is_open else 0.0,
             "gpu_label": f"{rec.last_gpu_percent:.1f}%" if (is_open and rec.last_gpu_percent >= 0) else "N/A",
-            "net_label": "N/A",
+            "net_bps": round(rec.last_net_bps, 1) if (is_open and rec.last_net_bps >= 0) else -1.0,
+            "net_label": format_rate(rec.last_net_bps) if (is_open and rec.last_net_bps >= 0) else "N/A",
+            "net_rx_label": format_rate(rec.last_net_rx_bps) if (is_open and rec.last_net_rx_bps >= 0) else "N/A",
+            "net_tx_label": format_rate(rec.last_net_tx_bps) if (is_open and rec.last_net_tx_bps >= 0) else "N/A",
             # Daily min / avg / max.
             "cpu_min": round(rec.cpu_min, 1) if rec.cpu_min >= 0 else 0.0,
             "cpu_avg": round(cpu_avg, 1),
@@ -340,17 +382,22 @@ class AppUsageTracker:
             "gpu_min_label": f"{rec.gpu_min:.1f}%" if rec.gpu_samples > 0 else "N/A",
             "gpu_avg_label": f"{gpu_avg:.1f}%" if rec.gpu_samples > 0 else "N/A",
             "gpu_max_label": f"{rec.gpu_max:.1f}%" if rec.gpu_samples > 0 else "N/A",
+            "net_min_label": format_rate(rec.net_min) if rec.net_samples > 0 else "N/A",
+            "net_avg_label": format_rate(net_avg) if rec.net_samples > 0 else "N/A",
+            "net_max_label": format_rate(rec.net_max) if rec.net_samples > 0 else "N/A",
             "has_disk_stats": rec.disk_samples > 0,
             "has_gpu_stats": rec.gpu_samples > 0,
-            # Recent sparkline history (in-memory).
-            "cpu_history": list(self._history_cpu.get(rec.name, ())),
-            "ram_history": list(self._history_ram.get(rec.name, ())),
-            "disk_history": list(self._history_disk.get(rec.name, ())),
+            "has_net_stats": rec.net_samples > 0,
+            # Recent sparkline history (in-memory, today only).
+            "cpu_history": list(self._history_cpu.get(rec.name, ())) if is_today else [],
+            "ram_history": list(self._history_ram.get(rec.name, ())) if is_today else [],
+            "disk_history": list(self._history_disk.get(rec.name, ())) if is_today else [],
         }
 
     def today_apps(self) -> list[dict]:
-        dmap = self._days.get(self._today_key(), {})
-        rows = [self._to_row(rec) for rec in dmap.values()]
+        today = self._today_key()
+        dmap = self._days.get(today, {})
+        rows = [self._to_row(rec, today) for rec in dmap.values()]
         rows.sort(
             key=lambda r: (
                 1 if r["is_open"] else 0,
@@ -362,13 +409,79 @@ class AppUsageTracker:
         )
         return rows
 
-    def app_detail(self, name: str) -> dict:
+    def apps_for_day(self, day: str, uptime_seconds: float = 0.0) -> list[dict]:
+        """Return all apps recorded on *day*, sorted by open time descending."""
+        target = day or self._today_key()
+        dmap = self._days.get(target, {})
+        rows = [self._to_row(rec, target) for rec in dmap.values()]
+        max_open = max((r["open_today_seconds"] for r in rows), default=0)
+        denom = max(1.0, float(uptime_seconds) if uptime_seconds > 0 else float(max_open))
+        for r in rows:
+            r["share_percent"] = round(min(100.0, r["open_today_seconds"] * 100.0 / denom), 1)
+            r["bar_ratio"] = round(min(1.0, r["open_today_seconds"] / max(1.0, float(max_open))), 3)
+        rows.sort(
+            key=lambda r: (
+                r["open_today_seconds"],
+                1 if r["category"] == "app" else 0,
+                r["ram_max_mb"],
+            ),
+            reverse=True,
+        )
+        return rows
+
+    def most_used_app_for_day(self, day: str) -> dict:
+        """Return the top user app (or overall app) by open time for *day*."""
+        rows = self.apps_for_day(day)
+        if not rows:
+            return {}
+        user_rows = [r for r in rows if r["category"] == "app"]
+        top = user_rows[0] if user_rows else rows[0]
+        return {
+            "name": top["name"],
+            "open_today_seconds": top["open_today_seconds"],
+            "open_today_label": top["open_today_label"],
+            "sessions": top["sessions"],
+            "category": top["category"],
+            "is_open": top["is_open"],
+        }
+
+    def app_days_breakdown(self, name: str, limit: int = 7) -> list[dict]:
+        """Return daily open-time history for *name* across recorded days."""
+        if not name:
+            return []
+        entries: list[dict] = []
+        for day in sorted(self._days.keys(), reverse=True)[:limit]:
+            rec = self._days[day].get(name)
+            if rec is None:
+                continue
+            cpu_avg = (rec.cpu_sum / rec.samples) if rec.samples > 0 else 0.0
+            ram_avg = (rec.ram_sum / rec.samples) if rec.samples > 0 else 0.0
+            entries.append({
+                "day": day,
+                "open_today_seconds": int(rec.open_seconds),
+                "open_today_label": format_duration(rec.open_seconds),
+                "sessions": rec.sessions,
+                "cpu_avg": round(cpu_avg, 1),
+                "cpu_max": round(rec.cpu_max, 1) if rec.cpu_max >= 0 else 0.0,
+                "ram_avg_mb": round(ram_avg, 1),
+                "ram_max_mb": round(rec.ram_max, 1) if rec.ram_max >= 0 else 0.0,
+            })
+        entries.reverse()
+        peak = max((e["open_today_seconds"] for e in entries), default=1)
+        for e in entries:
+            e["bar_ratio"] = round(min(1.0, e["open_today_seconds"] / max(1.0, float(peak))), 3)
+        return entries
+
+    def app_detail(self, name: str, day: str = "") -> dict:
         if not name:
             return {}
-        rec = self._days.get(self._today_key(), {}).get(name)
+        target = day or self._today_key()
+        rec = self._days.get(target, {}).get(name)
         if rec is None:
             return {}
-        return self._to_row(rec)
+        detail = self._to_row(rec, target)
+        detail["day_history"] = self.app_days_breakdown(name, limit=7)
+        return detail
 
     def clear_all(self) -> None:
         self._days.clear()

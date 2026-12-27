@@ -17,15 +17,23 @@ Provides:
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import time
 from collections import deque
 from datetime import datetime, time as dtime, timedelta
 from pathlib import Path
+
+from ..daemon.metrics_helper import (
+    DEFAULT_SOCKET_PATH,
+    parse_fdinfo_gpu,
+    parse_ss_tcp_bytes,
+)
 
 _BOOT_LINE_RE = re.compile(
     r"^\s*-?\d+\s+[0-9a-f]+\s+"
@@ -299,7 +307,111 @@ def _sample_nvidia_smi() -> tuple[dict[str, float] | None, dict[int, float]]:
     return summary, by_pid
 
 
-def _read_gpus(nvidia_summary: dict[str, float] | None) -> list[dict]:
+def _read_gpu_labels() -> dict[str, str]:
+    """Map PCI bus slot (e.g. '0000:01:00.0') to a friendly name via lspci."""
+    lspci = shutil.which("lspci")
+    if not lspci:
+        return {}
+    try:
+        proc = subprocess.run(
+            [lspci, "-D", "-mm"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    names: dict[str, str] = {}
+    if proc.returncode != 0:
+        return names
+    for line in proc.stdout.splitlines():
+        if not any(k in line for k in ("VGA", "3D controller", "Display controller")):
+            continue
+        parts = re.findall(r'"([^"]*)"|(\S+)', line)
+        tokens = [a or b for a, b in parts]
+        if len(tokens) >= 4:
+            slot = tokens[0]
+            # token[3] is typically device name like "GF119 [GeForce GT 610]"
+            dev_name = tokens[3]
+            bracket = re.search(r"\[([^\]]+)\]", dev_name)
+            names[slot] = bracket.group(1) if bracket else dev_name
+    return names
+
+
+def _read_hwmon_metrics(device_dir: Path) -> dict:
+    """Read temperature (°C), fan PWM %, and core voltage (mV) from hwmon."""
+    out = {
+        "temp_c": -1.0,
+        "fan_pct": -1,
+        "voltage_mv": -1,
+        "voltage_min_mv": -1,
+        "voltage_max_mv": -1,
+    }
+    hwmon_root = device_dir / "hwmon"
+    if not hwmon_root.exists():
+        return out
+    for hdir in sorted(hwmon_root.glob("hwmon*")):
+        temp_s = _read_text(hdir / "temp1_input").strip()
+        if temp_s.isdigit():
+            out["temp_c"] = round(int(temp_s) / 1000.0, 1)
+        pwm_s = _read_text(hdir / "pwm1").strip()
+        pwm_max_s = _read_text(hdir / "pwm1_max").strip()
+        if pwm_s.isdigit():
+            pmax = int(pwm_max_s) if (pwm_max_s.isdigit() and int(pwm_max_s) > 0) else 255
+            out["fan_pct"] = round(min(100.0, int(pwm_s) * 100.0 / pmax))
+        in_s = _read_text(hdir / "in0_input").strip()
+        if in_s.isdigit():
+            out["voltage_mv"] = int(in_s)
+        in_min_s = _read_text(hdir / "in0_min").strip()
+        if in_min_s.isdigit():
+            out["voltage_min_mv"] = int(in_min_s)
+        in_max_s = _read_text(hdir / "in0_max").strip()
+        if in_max_s.isdigit():
+            out["voltage_max_mv"] = int(in_max_s)
+        break
+    return out
+
+
+def _read_cpu_temp() -> float:
+    """Return CPU package temperature (°C) from coretemp/k10temp hwmon if readable."""
+    hwmon_root = Path("/sys/class/hwmon")
+    if not hwmon_root.exists():
+        return -1.0
+    for hdir in sorted(hwmon_root.glob("hwmon*")):
+        name = _read_text(hdir / "name").strip().lower()
+        if name in ("coretemp", "k10temp", "zenpower"):
+            temp_s = _read_text(hdir / "temp1_input").strip()
+            if temp_s.isdigit():
+                return round(int(temp_s) / 1000.0, 1)
+    return -1.0
+
+
+def _read_debugfs_pstate(slot: str) -> str:
+    """Return active pstate line if debugfs is readable (optional)."""
+    if not slot:
+        return ""
+    text = _read_text(f"/sys/kernel/debug/dri/{slot}/pstate")
+    for line in text.splitlines():
+        if "*" in line:
+            return line.strip()
+    return ""
+
+
+def _read_connected_ports(card_dir: Path) -> list[str]:
+    """Return display connectors currently in 'connected' state on *card_dir*."""
+    ports: list[str] = []
+    prefix = f"{card_dir.name}-"
+    for child in sorted(card_dir.parent.glob(f"{prefix}*")):
+        if _read_text(child / "status").strip() == "connected":
+            ports.append(child.name[len(prefix):])
+    return ports
+
+
+def _read_gpus(
+    nvidia_summary: dict[str, float] | None,
+    pci_names: dict[str, str] | None = None,
+) -> list[dict]:
     drm = Path("/sys/class/drm")
     if not drm.exists():
         return []
@@ -317,12 +429,27 @@ def _read_gpus(nvidia_summary: dict[str, float] | None) -> list[dict]:
                 driver = os.path.basename(os.path.realpath(driver_path))
             except OSError:
                 driver = ""
+        try:
+            slot = os.path.basename(os.path.realpath(dev))
+        except OSError:
+            slot = ""
+        friendly = (pci_names or {}).get(slot, "")
+        display_name = (
+            f"{vendor} {friendly} ({driver})"
+            if friendly and driver
+            else (friendly or (f"{vendor} ({driver})" if driver else vendor))
+        )
+        connected_ports = _read_connected_ports(card)
+        hwmon = _read_hwmon_metrics(dev)
+        pstate = _read_debugfs_pstate(slot) if driver == "nouveau" else ""
 
         entry: dict = {
             "card": card.name,
-            "name": f"{vendor} ({driver})" if driver else vendor,
+            "name": display_name,
             "vendor": vendor,
             "driver": driver,
+            "active": len(connected_ports) > 0,
+            "connected_ports": connected_ports,
             "percent": -1.0,
             "percent_label": "N/A",
             "estimated": False,
@@ -330,7 +457,12 @@ def _read_gpus(nvidia_summary: dict[str, float] | None) -> list[dict]:
             "max_freq_mhz": -1,
             "vram_used_mb": -1.0,
             "vram_total_mb": -1.0,
-            "temp_c": -1.0,
+            "temp_c": hwmon["temp_c"],
+            "fan_pct": hwmon["fan_pct"],
+            "voltage_mv": hwmon["voltage_mv"],
+            "voltage_min_mv": hwmon["voltage_min_mv"],
+            "voltage_max_mv": hwmon["voltage_max_mv"],
+            "pstate": pstate,
         }
 
         if vendor == "AMD":
@@ -361,7 +493,10 @@ def _read_gpus(nvidia_summary: dict[str, float] | None) -> list[dict]:
                 if max_f > min_f:
                     pct = max(0.0, min(100.0, (freq - min_f) * 100.0 / (max_f - min_f)))
                     entry["percent"] = round(pct, 1)
-                    entry["percent_label"] = f"~{pct:.0f}% ({freq} MHz)"
+                    if not entry["active"] and freq == 0:
+                        entry["percent_label"] = "Idle (no display)"
+                    else:
+                        entry["percent_label"] = f"~{pct:.0f}% ({freq} MHz)"
                     entry["estimated"] = True
                 else:
                     entry["percent_label"] = f"{freq} MHz"
@@ -373,9 +508,15 @@ def _read_gpus(nvidia_summary: dict[str, float] | None) -> list[dict]:
             entry["vram_total_mb"] = nvidia_summary["vram_total_mb"]
             entry["temp_c"] = nvidia_summary["temp_c"]
         elif vendor == "NVIDIA" and driver == "nouveau":
-            entry["percent_label"] = "N/A (nouveau)"
+            if hwmon["temp_c"] >= 0:
+                entry["percent_label"] = f"{hwmon['temp_c']:.0f}°C"
+            else:
+                entry["percent_label"] = "Active (nouveau)" if entry["active"] else "Idle (nouveau)"
 
         gpus.append(entry)
+
+    # Sort active (connected display) GPU first.
+    gpus.sort(key=lambda g: (1 if g["active"] else 0, 1 if g["percent"] >= 0 else 0), reverse=True)
     return gpus
 
 
@@ -410,7 +551,7 @@ def _read_proc_entry(pid_dir: Path) -> dict | None:
     except OSError:
         return None
 
-    comm = _read_text(pid_dir / "comm").strip() or raw_comm
+    comm = raw_comm
     if comm in _GENERIC_COMMS or comm.startswith(("kworker/", "irq/")):
         if comm.startswith(("kworker/", "irq/")):
             return None
@@ -459,14 +600,44 @@ def _read_proc_entry(pid_dir: Path) -> dict | None:
     }
 
 
+def query_metrics_helper(sock_path: str = DEFAULT_SOCKET_PATH) -> dict | None:
+    """Query the optional privileged metrics helper over a Unix socket."""
+    if not os.path.exists(sock_path):
+        return None
+    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    client.settimeout(0.25)
+    try:
+        client.connect(sock_path)
+        client.sendall(b'{"cmd":"snapshot"}\n')
+        chunks: list[bytes] = []
+        while True:
+            data = client.recv(65536)
+            if not data:
+                break
+            chunks.append(data)
+            if b"\n" in data:
+                break
+        if not chunks:
+            return None
+        payload = json.loads(b"".join(chunks).decode("utf-8", errors="ignore"))
+        return payload if isinstance(payload, dict) and payload.get("ok") else None
+    except (OSError, json.JSONDecodeError, ValueError):
+        return None
+    finally:
+        client.close()
+
+
 class SystemMonitor:
     """Stateful Windows Task Manager-style system and process sampler."""
 
-    def __init__(self, history_len: int = _HISTORY_LEN) -> None:
+    def __init__(self, history_len: int = _HISTORY_LEN,
+                 helper_socket: str = DEFAULT_SOCKET_PATH) -> None:
         self._uid = os.getuid()
         self._btime = _read_boot_time()
         self._cpu_model = _read_cpu_model()
+        self._pci_gpu_names = _read_gpu_labels()
         self._has_nvidia_smi = bool(shutil.which("nvidia-smi"))
+        self._helper_socket = helper_socket
         self._last_mono: float | None = None
         self._last_cpu_total = 0
         self._last_cpu_idle = 0
@@ -474,6 +645,10 @@ class SystemMonitor:
         self._last_net: tuple[int, int] | None = None
         self._last_proc_cpu: dict[int, int] = {}
         self._last_proc_io: dict[int, tuple[int, int]] = {}
+        self._last_fdinfo: dict[int, dict[str, float]] = {}
+        self._last_ss: dict[tuple[str, str, int], tuple[int, int]] = {}
+        self._last_ss_at = 0.0
+        self._ss_rates_cache: dict[int, tuple[float, float]] = {}
         self._last_nvidia_at = 0.0
         self._nvidia_cache: tuple[dict[str, float] | None, dict[int, float]] = (None, {})
 
@@ -537,11 +712,11 @@ class SystemMonitor:
             self._nvidia_cache = _sample_nvidia_smi()
             self._last_nvidia_at = now_mono
         nvidia_summary, gpu_by_pid = self._nvidia_cache
-        gpus = _read_gpus(nvidia_summary)
-        primary_gpu_pct = -1.0
-        for g in gpus:
-            if g["percent"] >= 0:
-                primary_gpu_pct = max(primary_gpu_pct, g["percent"])
+        gpus = _read_gpus(nvidia_summary, self._pci_gpu_names)
+        primary_gpu = gpus[0] if gpus else None
+        primary_gpu_pct = primary_gpu["percent"] if primary_gpu else -1.0
+        primary_gpu_temp = primary_gpu["temp_c"] if primary_gpu else -1.0
+        cpu_temp = _read_cpu_temp()
 
         # -- Update sparkline history -------------------------------------
         self._cpu_history.append(round(cpu_percent, 1))
@@ -549,11 +724,47 @@ class SystemMonitor:
         self._disk_history.append(round((disk_read_bps + disk_write_bps) / (1024 * 1024), 2))
         self._net_rx_history.append(round(net_rx_bps / 1024.0, 1))
         self._net_tx_history.append(round(net_tx_bps / 1024.0, 1))
-        self._gpu_history.append(round(primary_gpu_pct, 1) if primary_gpu_pct >= 0 else 0.0)
+        if primary_gpu_pct >= 0:
+            self._gpu_history.append(round(primary_gpu_pct, 1))
+        elif primary_gpu_temp >= 0:
+            self._gpu_history.append(round(primary_gpu_temp, 1))
+        else:
+            self._gpu_history.append(0.0)
+
+        # -- Optional privileged helper (all-PID IO, eBPF/ss Net, fdinfo GPU)
+        helper_data = query_metrics_helper(self._helper_socket)
+        helper_connected = helper_data is not None
+        helper_pids: dict[str, dict] = helper_data.get("pids", {}) if helper_data else {}
+        net_backend = str(helper_data.get("net_backend", "ss")) if helper_data else "ss"
+
+        # Unprivileged per-app TCP fallback via `ss -tinpH` (throttled >= 0.45s).
+        if not helper_connected and (self._last_ss_at == 0.0 or (now_mono - self._last_ss_at) >= 0.45):
+            ss_dt = (now_mono - self._last_ss_at) if self._last_ss_at > 0 else 0.0
+            self._last_ss_at = now_mono
+            cur_ss = parse_ss_tcp_bytes()
+            new_rates: dict[int, list[float]] = {}
+            if self._last_ss and ss_dt > 0.05:
+                for key, (rx_b, tx_b) in cur_ss.items():
+                    prev = self._last_ss.get(key)
+                    if prev is None:
+                        continue
+                    dr = max(0, rx_b - prev[0])
+                    dx = max(0, tx_b - prev[1])
+                    if dr or dx:
+                        spid = key[2]
+                        bucket = new_rates.get(spid)
+                        if bucket is None:
+                            new_rates[spid] = [dr / ss_dt, dx / ss_dt]
+                        else:
+                            bucket[0] += dr / ss_dt
+                            bucket[1] += dx / ss_dt
+            self._last_ss = cur_ss
+            self._ss_rates_cache = {p: (v[0], v[1]) for p, v in new_rates.items()}
 
         # -- Processes -----------------------------------------------------
         new_proc_cpu: dict[int, int] = {}
         new_proc_io: dict[int, tuple[int, int]] = {}
+        new_fdinfo: dict[int, dict[str, float]] = {}
         grouped: dict[str, dict] = {}
         total_procs = 0
 
@@ -566,6 +777,7 @@ class SystemMonitor:
                 continue
             total_procs += 1
             pid = info["pid"]
+            hp = helper_pids.get(str(pid), {}) if helper_connected else {}
             ticks = info["cpu_ticks"]
             new_proc_cpu[pid] = ticks
 
@@ -577,7 +789,10 @@ class SystemMonitor:
 
             io_r_bps = -1.0
             io_w_bps = -1.0
-            if info["io_read"] >= 0 and info["io_write"] >= 0:
+            if "io_read_bps" in hp or "io_write_bps" in hp:
+                io_r_bps = float(hp.get("io_read_bps", 0.0))
+                io_w_bps = float(hp.get("io_write_bps", 0.0))
+            elif info["io_read"] >= 0 and info["io_write"] >= 0:
                 new_proc_io[pid] = (info["io_read"], info["io_write"])
                 if pid in self._last_proc_io and dt > 0.05:
                     prev_r, prev_w = self._last_proc_io[pid]
@@ -586,6 +801,44 @@ class SystemMonitor:
                 else:
                     io_r_bps = 0.0
                     io_w_bps = 0.0
+
+            # Per-PID network RX/TX B/s (helper eBPF/ss or direct user ss).
+            p_net_rx = -1.0
+            p_net_tx = -1.0
+            if "net_rx_bps" in hp or "net_tx_bps" in hp:
+                p_net_rx = float(hp.get("net_rx_bps", 0.0))
+                p_net_tx = float(hp.get("net_tx_bps", 0.0))
+            elif not helper_connected and info["uid"] == self._uid:
+                sr = self._ss_rates_cache.get(pid)
+                if sr is not None:
+                    p_net_rx, p_net_tx = sr
+                else:
+                    p_net_rx = 0.0
+                    p_net_tx = 0.0
+
+            # Per-PID GPU % & VRAM via helper fdinfo, direct fdinfo, or nvidia-smi.
+            p_gpu_pct = -1.0
+            p_gpu_vram = 0.0
+            if "gpu_pct" in hp:
+                p_gpu_pct = float(hp["gpu_pct"])
+                p_gpu_vram = float(hp.get("gpu_vram_mb", 0.0))
+            elif self._has_nvidia_smi and pid in gpu_by_pid:
+                p_gpu_pct = float(gpu_by_pid[pid])
+            elif not helper_connected and info["uid"] == self._uid:
+                eng_ns, vram_b = parse_fdinfo_gpu(entry)
+                if eng_ns or vram_b > 0:
+                    new_fdinfo[pid] = eng_ns
+                    if eng_ns and pid in self._last_fdinfo and dt > 0.05:
+                        prev_e = self._last_fdinfo[pid]
+                        best_pct = 0.0
+                        for ek, ns in eng_ns.items():
+                            d_ns = max(0.0, ns - prev_e.get(ek, ns))
+                            pct = (d_ns / (dt * 1e9)) * 100.0
+                            if pct > best_pct:
+                                best_pct = pct
+                        p_gpu_pct = min(100.0, best_pct)
+                    if vram_b > 0:
+                        p_gpu_vram = vram_b / (1024 * 1024)
 
             if self._btime > 0:
                 start_epoch = self._btime + (info["starttime"] / _CLK_TCK)
@@ -606,12 +859,16 @@ class SystemMonitor:
                     "mem_percent": 0.0,
                     "disk_read_bps": -1.0,
                     "disk_write_bps": -1.0,
-                    "gpu_percent": 0.0 if self._has_nvidia_smi else -1.0,
-                    "net_bps": -1.0,
+                    "gpu_percent": -1.0,
+                    "gpu_vram_mb": 0.0,
+                    "net_rx_bps": -1.0,
+                    "net_tx_bps": -1.0,
                     "uptime_seconds": uptime_s,
                     "pids": [],
                     "count": 0,
                     "io_readable": False,
+                    "net_readable": False,
+                    "gpu_readable": False,
                 }
                 grouped[name] = grp
 
@@ -626,8 +883,20 @@ class SystemMonitor:
                     grp["io_readable"] = True
                 grp["disk_read_bps"] += io_r_bps
                 grp["disk_write_bps"] += io_w_bps
-            if self._has_nvidia_smi:
-                grp["gpu_percent"] += gpu_by_pid.get(pid, 0.0)
+            if p_net_rx >= 0:
+                if not grp["net_readable"]:
+                    grp["net_rx_bps"] = 0.0
+                    grp["net_tx_bps"] = 0.0
+                    grp["net_readable"] = True
+                grp["net_rx_bps"] += p_net_rx
+                grp["net_tx_bps"] += p_net_tx
+            if p_gpu_pct >= 0:
+                if not grp["gpu_readable"]:
+                    grp["gpu_percent"] = 0.0
+                    grp["gpu_readable"] = True
+                grp["gpu_percent"] += p_gpu_pct
+            if p_gpu_vram > 0:
+                grp["gpu_vram_mb"] += p_gpu_vram
             if uptime_s > grp["uptime_seconds"]:
                 grp["uptime_seconds"] = uptime_s
             grp["pids"].append(pid)
@@ -635,6 +904,7 @@ class SystemMonitor:
 
         self._last_proc_cpu = new_proc_cpu
         self._last_proc_io = new_proc_io
+        self._last_fdinfo = new_fdinfo
 
         apps: list[dict] = []
         for grp in grouped.values():
@@ -643,6 +913,10 @@ class SystemMonitor:
             disk_r_b = grp["disk_read_bps"]
             disk_w_b = grp["disk_write_bps"]
             disk_total = (disk_r_b + disk_w_b) if grp["io_readable"] else -1.0
+            net_rx_b = grp["net_rx_bps"]
+            net_tx_b = grp["net_tx_bps"]
+            net_total = (net_rx_b + net_tx_b) if grp["net_readable"] else -1.0
+            gpu_p = min(100.0, grp["gpu_percent"]) if grp["gpu_readable"] else -1.0
             up_s = grp["uptime_seconds"]
             started_dt = now_wall - timedelta(seconds=up_s)
             if started_dt.date() == now_wall.date():
@@ -661,10 +935,15 @@ class SystemMonitor:
                 "disk_write_bps": round(disk_w_b, 1) if disk_w_b >= 0 else -1.0,
                 "disk_bps": round(disk_total, 1) if disk_total >= 0 else -1.0,
                 "disk_label": format_rate(disk_total),
-                "gpu_percent": round(grp["gpu_percent"], 1) if grp["gpu_percent"] >= 0 else -1.0,
-                "gpu_label": f"{grp['gpu_percent']:.1f}%" if grp["gpu_percent"] >= 0 else "N/A",
-                "net_bps": -1.0,
-                "net_label": "N/A",
+                "gpu_percent": round(gpu_p, 1) if gpu_p >= 0 else -1.0,
+                "gpu_vram_mb": round(grp["gpu_vram_mb"], 1),
+                "gpu_label": f"{gpu_p:.1f}%" if gpu_p >= 0 else "N/A",
+                "net_rx_bps": round(net_rx_b, 1) if net_rx_b >= 0 else -1.0,
+                "net_tx_bps": round(net_tx_b, 1) if net_tx_b >= 0 else -1.0,
+                "net_bps": round(net_total, 1) if net_total >= 0 else -1.0,
+                "net_label": format_rate(net_total),
+                "net_rx_label": format_rate(net_rx_b),
+                "net_tx_label": format_rate(net_tx_b),
                 "uptime_seconds": int(up_s),
                 "duration": format_duration(up_s),
                 "started": started_label,
@@ -678,6 +957,7 @@ class SystemMonitor:
             "cpu_percent": round(cpu_percent, 1),
             "cpu_cores": _CPU_COUNT,
             "cpu_model": self._cpu_model,
+            "cpu_temp_c": cpu_temp,
             "load_avg": f"{load1:.2f} / {load5:.2f} / {load15:.2f}",
             "ram_used_mb": mem["used_mb"],
             "ram_total_mb": mem["total_mb"],
@@ -697,12 +977,25 @@ class SystemMonitor:
             "net_ifaces": ifaces,
             "gpus": gpus,
             "gpu_percent": round(primary_gpu_pct, 1) if primary_gpu_pct >= 0 else -1.0,
+            "gpu_temp_c": round(primary_gpu_temp, 1) if primary_gpu_temp >= 0 else -1.0,
+            "gpu_value": (
+                f"{primary_gpu_pct:.0f}%" if primary_gpu_pct >= 0
+                else (f"{primary_gpu_temp:.0f}°C" if primary_gpu_temp >= 0 else "N/A")
+            ),
             "gpu_label": (
-                next((g["percent_label"] for g in gpus if g["percent"] >= 0), "")
-                or (gpus[0]["percent_label"] if gpus else "N/A")
+                (primary_gpu["name"] + " • " + primary_gpu["percent_label"])
+                if primary_gpu else "No GPU"
+            ),
+            "gpu_short_caption": (
+                ("Active • " + ", ".join(primary_gpu["connected_ports"])
+                 + (f" • {primary_gpu['fan_pct']}% fan" if primary_gpu["fan_pct"] >= 0 else ""))
+                if (primary_gpu and primary_gpu["active"])
+                else (primary_gpu["percent_label"] if primary_gpu else "No sensor")
             ),
             "process_count": total_procs,
             "app_group_count": len(apps),
+            "helper_connected": helper_connected,
+            "net_backend": net_backend,
             "system_uptime_label": format_duration(max(0.0, now_epoch - self._btime)) if self._btime > 0 else "-",
             "cpu_history": list(self._cpu_history),
             "ram_history": list(self._ram_history),

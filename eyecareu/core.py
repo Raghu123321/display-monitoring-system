@@ -69,6 +69,7 @@ class EyeCareCore(QObject):
     reportChanged = Signal()
     taskManagerChanged = Signal()
     selectedAppChanged = Signal()
+    selectedDayChanged = Signal()
     statusMessageChanged = Signal()
     configChanged = Signal()
     circadianChanged = Signal()
@@ -137,18 +138,22 @@ class EyeCareCore(QObject):
         self._app_usage.prune()
         self._tm_active = False
         self._selected_app_name = ""
+        self._selected_app_day = ""
+        self._selected_day = ""
         self._system_summary: dict = {}
         self._process_list: list[dict] = []
         self._daily_app_usage: list[dict] = []
         self._running_apps: list[dict] = []
         self._last_sample_at = 0.0
+        self._last_stats_record_at = 0.0
         self._last_save_at = self._now()
         self._last_boot_sync_at = self._now()
         self._sample_system(record_stats=False)
 
-        # Fast 2s Task Manager timer (only active while Task Manager page is open).
+        # Fast millisecond Task Manager timer (only active while Task Manager page is open).
+        self._tm_interval_ms = 500
         self._tm_timer = QTimer(self)
-        self._tm_timer.setInterval(2000)
+        self._tm_timer.setInterval(self._tm_interval_ms)
         self._tm_timer.timeout.connect(self._on_tm_tick)
 
         # Debounced config persistence.
@@ -1118,6 +1123,20 @@ class EyeCareCore(QObject):
     taskManagerActive = Property(bool, _get_tm_active, _set_tm_active,
                                  notify=taskManagerChanged)
 
+    def _get_tm_interval_ms(self) -> int:
+        return self._tm_interval_ms
+
+    def _set_tm_interval_ms(self, ms: int) -> None:
+        clamped = max(250, min(5000, int(ms)))
+        if clamped == self._tm_interval_ms:
+            return
+        self._tm_interval_ms = clamped
+        self._tm_timer.setInterval(clamped)
+        self.taskManagerChanged.emit()
+
+    taskManagerIntervalMs = Property(int, _get_tm_interval_ms, _set_tm_interval_ms,
+                                     notify=taskManagerChanged)
+
     @Property("QVariantMap", notify=taskManagerChanged)
     def systemSummary(self) -> dict:
         return self._system_summary
@@ -1142,7 +1161,72 @@ class EyeCareCore(QObject):
     def selectedAppDetail(self) -> dict:
         if not self._selected_app_name:
             return {}
-        return self._app_usage.app_detail(self._selected_app_name)
+        return self._app_usage.app_detail(self._selected_app_name, self._selected_app_day)
+
+    @Property(str, notify=selectedDayChanged)
+    def selectedDay(self) -> str:
+        return self._selected_day
+
+    @Property("QVariantMap", notify=reportChanged)
+    def weekTopApps(self) -> dict:
+        out: dict[str, dict] = {}
+        for entry in self._report.stats()["week"]:
+            day = entry["day"]
+            top = self._app_usage.most_used_app_for_day(day)
+            if top:
+                out[day] = top
+        return out
+
+    @Property("QVariantMap", notify=selectedDayChanged)
+    def dayDetailData(self) -> dict:
+        day = self._selected_day
+        if not day:
+            return {}
+        week_entries = self._report.stats()["week"]
+        day_keys = [r["day"] for r in week_entries]
+        if day not in day_keys:
+            day_keys.append(day)
+            day_keys.sort()
+        idx = day_keys.index(day)
+        prev_day = day_keys[idx - 1] if idx > 0 else ""
+        next_day = day_keys[idx + 1] if idx + 1 < len(day_keys) else ""
+
+        rec = self._report.day(day)
+        apps = self._app_usage.apps_for_day(day, uptime_seconds=rec.active_seconds)
+        user_apps = [a for a in apps if a.get("category") == "app"]
+        most_used = user_apps[0] if user_apps else (apps[0] if apps else {})
+        today_iso = datetime.now().date().isoformat()
+        return {
+            "day": day,
+            "is_today": day == today_iso,
+            "uptime_minutes": rec.total_minutes,
+            "breaks": rec.breaks,
+            "sessions": rec.sessions,
+            "stretch_minutes": rec.longest_stretch_minutes,
+            "app_count": len(apps),
+            "user_app_count": len(user_apps),
+            "most_used_app": most_used,
+            "apps": apps,
+            "days": day_keys,
+            "has_prev": bool(prev_day),
+            "prev_day": prev_day,
+            "has_next": bool(next_day),
+            "next_day": next_day,
+        }
+
+    @Slot(str)
+    def openDayDetail(self, day: str) -> None:
+        clean = (day or "").strip()
+        if not clean:
+            return
+        self._selected_day = clean
+        self.selectedDayChanged.emit()
+
+    @Slot()
+    def closeDayDetail(self) -> None:
+        if self._selected_day:
+            self._selected_day = ""
+            self.selectedDayChanged.emit()
 
     def _sample_system(self, record_stats: bool = True) -> None:
         now = self._now()
@@ -1156,10 +1240,17 @@ class EyeCareCore(QObject):
         self.taskManagerChanged.emit()
         if self._selected_app_name:
             self.selectedAppChanged.emit()
+        if self._selected_day:
+            self.selectedDayChanged.emit()
 
     def _on_tm_tick(self) -> None:
-        self._sample_system(record_stats=True)
-        self.reportChanged.emit()
+        now = self._now()
+        record = (now - self._last_stats_record_at) >= 1.0
+        if record:
+            self._last_stats_record_at = now
+        self._sample_system(record_stats=record)
+        if record:
+            self.reportChanged.emit()
 
     @Slot()
     def refreshTaskManager(self) -> None:
@@ -1169,12 +1260,20 @@ class EyeCareCore(QObject):
     @Slot(str)
     def openAppDetail(self, name: str) -> None:
         self._selected_app_name = (name or "").strip()
+        self._selected_app_day = ""
+        self.selectedAppChanged.emit()
+
+    @Slot(str, str)
+    def openAppDetailForDay(self, name: str, day: str) -> None:
+        self._selected_app_name = (name or "").strip()
+        self._selected_app_day = (day or "").strip()
         self.selectedAppChanged.emit()
 
     @Slot()
     def closeAppDetail(self) -> None:
         if self._selected_app_name:
             self._selected_app_name = ""
+            self._selected_app_day = ""
             self.selectedAppChanged.emit()
 
     @Slot(str, bool, result=str)
@@ -1199,8 +1298,10 @@ class EyeCareCore(QObject):
     def clearAppUsage(self) -> None:
         self._app_usage.clear_all()
         self._daily_app_usage = []
+        self._selected_app_day = ""
         self.reportChanged.emit()
         self.selectedAppChanged.emit()
+        self.selectedDayChanged.emit()
 
     @Slot()
     def clearReport(self) -> None:
