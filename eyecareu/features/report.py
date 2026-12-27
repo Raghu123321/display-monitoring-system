@@ -20,6 +20,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from ..config import state_dir
+from .system_stats import boot_uptime_by_day
 
 #: A gap longer than this (seconds) is treated as a break / screen-off period.
 _IDLE_GAP_SECONDS = 90.0
@@ -64,6 +65,18 @@ class ScreenTimeTracker:
         self._in_session = False
         self._dirty = False
         self.load()
+        self.sync_boot_uptime()
+
+    def sync_boot_uptime(self, now_wall: datetime | None = None) -> None:
+        """Replace daily totals with actual PC uptime from ``journalctl --list-boots``."""
+        uptime_map = boot_uptime_by_day(now_wall)
+        if not uptime_map:
+            return
+        for day, seconds in uptime_map.items():
+            record = self._record(day)
+            if abs(record.active_seconds - seconds) >= 1.0:
+                record.active_seconds = seconds
+                self._dirty = True
 
     # -- persistence -------------------------------------------------------
     def load(self) -> None:

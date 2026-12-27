@@ -32,6 +32,7 @@ ApplicationWindow {
         { label: "Timers",    icon: "\u25F7", source: "pages/TimersPage.qml" },
         { label: "Reminders", icon: "\u25CE", source: "pages/RemindersPage.qml" },
         { label: "Report",    icon: "\u25A4", source: "pages/ReportPage.qml" },
+        { label: "Task mgr",  icon: "\u25A6", source: "pages/TaskManagerPage.qml" },
         { label: "Settings",  icon: "\u2699", source: "pages/SettingsPage.qml" }
     ]
 
@@ -283,6 +284,9 @@ ApplicationWindow {
 
     // -- break overlay ----------------------------------------------------
     BreakOverlay { }
+
+    // -- shared app detail popup (Report & Task Manager) ------------------
+    AppDetailPopup { }
 
     // -- software-effects overlay (Wayland / sessions without colour ramps)
     Window {

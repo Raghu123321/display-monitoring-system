@@ -47,7 +47,9 @@ from .display import (
 from .features.auto_light import AutoLightController
 from .features.circadian import CircadianController
 from .features.reminders import ReminderContext, ReminderEngine
+from .features.app_usage import AppUsageTracker
 from .features.report import ScreenTimeTracker
+from .features.system_stats import SystemMonitor, end_processes
 from .features.timers import PhaseTimer, make_pomodoro, make_twenty
 from .ipc import resolve_mode_value
 
@@ -65,6 +67,8 @@ class EyeCareCore(QObject):
     breakEnded = Signal(str)
     reminderTriggered = Signal(str, str, str)
     reportChanged = Signal()
+    taskManagerChanged = Signal()
+    selectedAppChanged = Signal()
     statusMessageChanged = Signal()
     configChanged = Signal()
     circadianChanged = Signal()
@@ -128,6 +132,24 @@ class EyeCareCore(QObject):
         self._circadian_temp = int(self._cfg.circadian.day_temperature)
         self._circadian_phase = "day"
         self._idle_tool = shutil.which("xprintidle")
+        self._sysmon = SystemMonitor()
+        self._app_usage = AppUsageTracker()
+        self._app_usage.prune()
+        self._tm_active = False
+        self._selected_app_name = ""
+        self._system_summary: dict = {}
+        self._process_list: list[dict] = []
+        self._daily_app_usage: list[dict] = []
+        self._running_apps: list[dict] = []
+        self._last_sample_at = 0.0
+        self._last_save_at = self._now()
+        self._last_boot_sync_at = self._now()
+        self._sample_system(record_stats=False)
+
+        # Fast 2s Task Manager timer (only active while Task Manager page is open).
+        self._tm_timer = QTimer(self)
+        self._tm_timer.setInterval(2000)
+        self._tm_timer.timeout.connect(self._on_tm_tick)
 
         # Debounced config persistence.
         self._save_timer = QTimer(self)
@@ -1066,6 +1088,120 @@ class EyeCareCore(QObject):
     def weekData(self) -> list:
         return self._report.stats()["week"]
 
+    @Property("QVariantList", notify=reportChanged)
+    def runningApps(self) -> list:
+        return self._running_apps
+
+    @Property("QVariantList", notify=reportChanged)
+    def dailyAppUsage(self) -> list:
+        return self._daily_app_usage
+
+    @Property(str, constant=True)
+    def appUsageFilePath(self) -> str:
+        return str(state_dir() / "app_usage.json")
+
+    def _get_tm_active(self) -> bool:
+        return self._tm_active
+
+    def _set_tm_active(self, active: bool) -> None:
+        val = bool(active)
+        if val == self._tm_active:
+            return
+        self._tm_active = val
+        if val:
+            self._sample_system(record_stats=True)
+            self._tm_timer.start()
+        else:
+            self._tm_timer.stop()
+        self.taskManagerChanged.emit()
+
+    taskManagerActive = Property(bool, _get_tm_active, _set_tm_active,
+                                 notify=taskManagerChanged)
+
+    @Property("QVariantMap", notify=taskManagerChanged)
+    def systemSummary(self) -> dict:
+        return self._system_summary
+
+    @Property("QVariantList", notify=taskManagerChanged)
+    def processList(self) -> list:
+        return self._process_list
+
+    def _get_selected_app_name(self) -> str:
+        return self._selected_app_name
+
+    def _set_selected_app_name(self, name: str) -> None:
+        clean = (name or "").strip()
+        if clean != self._selected_app_name:
+            self._selected_app_name = clean
+            self.selectedAppChanged.emit()
+
+    selectedAppName = Property(str, _get_selected_app_name, _set_selected_app_name,
+                               notify=selectedAppChanged)
+
+    @Property("QVariantMap", notify=selectedAppChanged)
+    def selectedAppDetail(self) -> dict:
+        if not self._selected_app_name:
+            return {}
+        return self._app_usage.app_detail(self._selected_app_name)
+
+    def _sample_system(self, record_stats: bool = True) -> None:
+        now = self._now()
+        self._last_sample_at = now
+        summary, apps = self._sysmon.sample()
+        self._app_usage.record_snapshot(apps, now, record_stats=record_stats)
+        self._system_summary = summary
+        self._process_list = apps
+        self._daily_app_usage = self._app_usage.today_apps()
+        self._running_apps = apps[:15]
+        self.taskManagerChanged.emit()
+        if self._selected_app_name:
+            self.selectedAppChanged.emit()
+
+    def _on_tm_tick(self) -> None:
+        self._sample_system(record_stats=True)
+        self.reportChanged.emit()
+
+    @Slot()
+    def refreshTaskManager(self) -> None:
+        self._sample_system(record_stats=True)
+        self.reportChanged.emit()
+
+    @Slot(str)
+    def openAppDetail(self, name: str) -> None:
+        self._selected_app_name = (name or "").strip()
+        self.selectedAppChanged.emit()
+
+    @Slot()
+    def closeAppDetail(self) -> None:
+        if self._selected_app_name:
+            self._selected_app_name = ""
+            self.selectedAppChanged.emit()
+
+    @Slot(str, bool, result=str)
+    def endAppTask(self, name: str, force: bool = False) -> str:
+        pids = self._app_usage.pids_for(name)
+        if not pids:
+            for entry in self._process_list:
+                if entry.get("name") == name:
+                    pids = list(entry.get("pids", []))
+                    break
+        if not pids:
+            msg = f"{name} is already closed"
+            self._set_status(msg)
+            return msg
+        ok, msg = end_processes(pids, force=bool(force))
+        self._set_status(msg)
+        # Re-sample shortly after signaling so UI reflects Closed/remaining state.
+        QTimer.singleShot(500, self.refreshTaskManager)
+        return msg if ok else f"Failed: {msg}"
+
+    @Slot()
+    def clearAppUsage(self) -> None:
+        self._app_usage.clear_all()
+        self._daily_app_usage = []
+        self.reportChanged.emit()
+        self.selectedAppChanged.emit()
+
     @Slot()
     def clearReport(self) -> None:
         self._report.clear()
@@ -1332,7 +1468,7 @@ class EyeCareCore(QObject):
         try:
             out = subprocess.run([self._idle_tool], capture_output=True, text=True,
                                  timeout=2, check=False).stdout.strip()
-            return int(out) < 60_000  # idle < 60 s
+            return int(out) < 300_000  # idle < 5 min
         except (OSError, ValueError, subprocess.TimeoutExpired):
             return True
 
@@ -1358,8 +1494,18 @@ class EyeCareCore(QObject):
             self.reminderTriggered.emit(event.kind, event.title, event.message)
 
         if self._cfg.report.enabled:
-            self._report.tick(now, active)
-            if int(now) % 10 == 0:
+            self._report.tick(now, True)
+            if (now - self._last_sample_at) >= 10.0:
+                self._sample_system(record_stats=True)
+                self.reportChanged.emit()
+            if (now - self._last_save_at) >= 10.0:
+                self._last_save_at = now
+                self._report.save()
+                self._app_usage.save()
+                self.reportChanged.emit()
+            if (now - self._last_boot_sync_at) >= 60.0:
+                self._last_boot_sync_at = now
+                self._report.sync_boot_uptime()
                 self._report.save()
                 self.reportChanged.emit()
 
@@ -1381,6 +1527,7 @@ class EyeCareCore(QObject):
     # ------------------------------------------------------------------
     def shutdown(self) -> None:
         self._ui_timer.stop()
+        self._tm_timer.stop()
         # Stop the DDC worker thread and let it close the backend on its own
         # thread (BlockingQueuedConnection guarantees the slot has run).
         if self._ddc_thread.isRunning():
@@ -1390,6 +1537,10 @@ class EyeCareCore(QObject):
             self._ddc_thread.wait(3000)
         try:
             self._report.save(force=True)
+        except OSError:
+            pass
+        try:
+            self._app_usage.save(force=True)
         except OSError:
             pass
         self._flush_config()

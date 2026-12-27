@@ -12,6 +12,24 @@ Flickable {
 
     property int hoveredBar: -1
     property bool confirmClear: false
+    property string appFilter: "apps" // "apps" | "all" | "open" | "closed"
+    property string appSearch: ""
+
+    readonly property var dailyApps: {
+        var list = core.dailyAppUsage || []
+        var f = page.appFilter
+        var q = (page.appSearch || "").trim().toLowerCase()
+        var out = []
+        for (var i = 0; i < list.length; i++) {
+            var item = list[i]
+            if (f === "apps" && item.category !== "app") continue
+            if (f === "open" && !item.is_open) continue
+            if (f === "closed" && item.is_open) continue
+            if (q.length > 0 && (item.name || "").toLowerCase().indexOf(q) === -1) continue
+            out.push(item)
+        }
+        return out
+    }
 
     Timer {
         id: confirmResetTimer
@@ -183,7 +201,7 @@ Flickable {
                         }
                         Text {
                             text: core.reportEnabled
-                                  ? "Tracking active screen time locally"
+                                  ? "Tracking PC uptime from system boot history"
                                   : "Recording paused in settings below"
                             color: core.reportEnabled ? Theme.accent : Theme.warn
                             font.pixelSize: Theme.fontTiny
@@ -548,6 +566,166 @@ Flickable {
             }
         }
 
+        // -- today's apps & daily usage (clickable for details) ----------
+        Card {
+            title: "Today's apps"
+            subtitle: "Click any app to see Open/Closed status, today's min / avg / max CPU, RAM, Disk, GPU, and controls"
+            compact: true
+            Layout.fillWidth: true
+
+            // Filter pills + search.
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+
+                TextField {
+                    id: appSearchBox
+                    Layout.preferredWidth: 200
+                    placeholderText: "Filter apps..."
+                    color: Theme.text
+                    placeholderTextColor: Theme.textMuted
+                    font.pixelSize: Theme.fontSmall
+                    background: Rectangle {
+                        color: Theme.dark ? "#0d1117" : Theme.surfaceAlt
+                        radius: Theme.radiusSmall
+                        border.width: 1
+                        border.color: appSearchBox.activeFocus ? Theme.accent : Theme.border
+                    }
+                    onTextChanged: page.appSearch = text
+                }
+
+                ActionButton { text: "Apps"; active: page.appFilter === "apps"; horizontalPadding: 10; verticalPadding: 4; onClicked: page.appFilter = "apps" }
+                ActionButton { text: "All"; active: page.appFilter === "all"; horizontalPadding: 10; verticalPadding: 4; onClicked: page.appFilter = "all" }
+                ActionButton { text: "Open"; active: page.appFilter === "open"; horizontalPadding: 10; verticalPadding: 4; onClicked: page.appFilter = "open" }
+                ActionButton { text: "Closed"; active: page.appFilter === "closed"; horizontalPadding: 10; verticalPadding: 4; onClicked: page.appFilter = "closed" }
+
+                Item { Layout.fillWidth: true }
+
+                Text {
+                    text: page.dailyApps.length + " apps"
+                    color: Theme.textDim
+                    font.pixelSize: Theme.fontSmall
+                }
+            }
+
+            // Header row.
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.leftMargin: 10
+                Layout.rightMargin: 10
+                spacing: Theme.gap
+                Text { text: "APP"; color: Theme.textMuted; font.pixelSize: Theme.fontTiny - 1; font.bold: true; Layout.fillWidth: true }
+                Text { text: "STATUS"; color: Theme.textMuted; font.pixelSize: Theme.fontTiny - 1; font.bold: true; Layout.preferredWidth: 64; horizontalAlignment: Text.AlignHCenter }
+                Text { text: "OPEN TODAY"; color: Theme.textMuted; font.pixelSize: Theme.fontTiny - 1; font.bold: true; Layout.preferredWidth: 74; horizontalAlignment: Text.AlignRight }
+                Text { text: "CPU"; color: Theme.textMuted; font.pixelSize: Theme.fontTiny - 1; font.bold: true; Layout.preferredWidth: 56; horizontalAlignment: Text.AlignRight }
+                Text { text: "RAM (MAX)"; color: Theme.textMuted; font.pixelSize: Theme.fontTiny - 1; font.bold: true; Layout.preferredWidth: 112; horizontalAlignment: Text.AlignRight }
+                Text { text: "DISK"; color: Theme.textMuted; font.pixelSize: Theme.fontTiny - 1; font.bold: true; Layout.preferredWidth: 74; horizontalAlignment: Text.AlignRight }
+                Text { text: "GPU"; color: Theme.textMuted; font.pixelSize: Theme.fontTiny - 1; font.bold: true; Layout.preferredWidth: 52; horizontalAlignment: Text.AlignRight }
+            }
+
+            Repeater {
+                model: page.dailyApps.slice(0, 40)
+                delegate: Rectangle {
+                    id: appRow
+                    required property var modelData
+                    readonly property bool isOpen: modelData.is_open === true
+                    Layout.fillWidth: true
+                    radius: Theme.radiusSmall
+                    color: appRowHover.containsMouse ? Theme.surfaceAlt : "transparent"
+                    implicitHeight: 34
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 10
+                        spacing: Theme.gap
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Rectangle {
+                                width: 6
+                                height: 6
+                                radius: 3
+                                color: appRow.isOpen ? Theme.accent : Theme.textMuted
+                            }
+                            Text {
+                                text: appRow.modelData.name + (appRow.isOpen && appRow.modelData.count > 1 ? " (" + appRow.modelData.count + ")" : "")
+                                color: appRow.isOpen ? Theme.text : Theme.textDim
+                                font.pixelSize: Theme.fontSmall
+                                font.bold: appRow.isOpen
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
+                        }
+
+                        Chip {
+                            text: appRow.isOpen ? "OPEN" : "CLOSED"
+                            tint: appRow.isOpen ? Theme.accentSoft : Theme.surfaceAlt
+                            textColor: appRow.isOpen ? Theme.accent : Theme.textMuted
+                            borderColor: "transparent"
+                            Layout.preferredWidth: 64
+                        }
+
+                        Text {
+                            text: appRow.modelData.open_today_label || "0m"
+                            color: Theme.accent
+                            font.pixelSize: Theme.fontSmall
+                            Layout.preferredWidth: 74
+                            horizontalAlignment: Text.AlignRight
+                        }
+                        Text {
+                            text: appRow.isOpen
+                                  ? ((appRow.modelData.cpu_percent || 0).toFixed(1) + "%")
+                                  : ("max " + (appRow.modelData.cpu_max || 0).toFixed(0) + "%")
+                            color: appRow.isOpen && (appRow.modelData.cpu_percent || 0) >= 25 ? Theme.warn : Theme.textDim
+                            font.pixelSize: Theme.fontSmall
+                            Layout.preferredWidth: 56
+                            horizontalAlignment: Text.AlignRight
+                        }
+                        Text {
+                            text: appRow.isOpen
+                                  ? (Math.round(appRow.modelData.ram_mb || 0) + " MB (" + Math.round(appRow.modelData.ram_max_mb || 0) + ")")
+                                  : ("max " + Math.round(appRow.modelData.ram_max_mb || 0) + " MB")
+                            color: appRow.isOpen ? Theme.text : Theme.textDim
+                            font.pixelSize: Theme.fontSmall
+                            Layout.preferredWidth: 112
+                            horizontalAlignment: Text.AlignRight
+                        }
+                        Text {
+                            text: appRow.isOpen ? (appRow.modelData.disk_label || "N/A") : (appRow.modelData.disk_max_label || "N/A")
+                            color: Theme.textDim
+                            font.pixelSize: Theme.fontSmall
+                            Layout.preferredWidth: 74
+                            horizontalAlignment: Text.AlignRight
+                        }
+                        Text {
+                            text: appRow.isOpen ? (appRow.modelData.gpu_label || "N/A") : (appRow.modelData.gpu_max_label || "N/A")
+                            color: Theme.textMuted
+                            font.pixelSize: Theme.fontSmall
+                            Layout.preferredWidth: 52
+                            horizontalAlignment: Text.AlignRight
+                        }
+                    }
+
+                    MouseArea {
+                        id: appRowHover
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: core.openAppDetail(appRow.modelData.name)
+                    }
+                }
+            }
+
+            Text {
+                visible: page.dailyApps.length > 40
+                text: "Showing top 40 of " + page.dailyApps.length + " apps. Use the filter box above or open Task mgr for the full list."
+                color: Theme.textMuted
+                font.pixelSize: Theme.fontTiny
+            }
+        }
+
         // -- report settings ---------------------------------------------
         Card {
             title: "Report settings"
@@ -598,6 +776,7 @@ Flickable {
                             page.confirmClear = false
                             confirmResetTimer.stop()
                             core.clearReport()
+                            core.clearAppUsage()
                         } else {
                             page.confirmClear = true
                             confirmResetTimer.restart()
